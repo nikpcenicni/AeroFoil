@@ -223,5 +223,37 @@ class LockoutHardeningTests(OidcTestBase):
         self.assertIsNone(auth.get_proxy_trust_warning())
 
 
+class SaveFolderCollisionTests(OidcTestBase):
+    def setUp(self):
+        super().setUp()
+        self.admin = self.make_user('example-admin', admin=True)
+        self.user = self.make_user('alice')
+
+    def test_names_that_share_a_save_folder_conflict(self):
+        for name in ('alice', 'Alice', 'alice@', 'ali ce'.replace(' ', '')):
+            with self.subTest(name=name):
+                self.assertTrue(auth.username_conflicts(name))
+        self.assertFalse(auth.username_conflicts('alice-2'))
+
+    def test_rename_ignores_the_user_being_renamed(self):
+        self.assertFalse(auth.username_conflicts('Alice', exclude_user_id=self.user.id))
+
+    def test_signup_refuses_colliding_name(self):
+        client = self.flask_app.test_client()
+        client.post('/login', data={'user': 'example-admin', 'password': 'example-pass'})
+        response = client.post('/api/user/signup', json={
+            'user': 'ALICE', 'password': 'example-pass', 'admin_access': False,
+            'shop_access': True, 'backup_access': True})
+        self.assertEqual(response.status_code, 400)
+
+    def test_sso_provisioning_avoids_save_folder_collisions(self):
+        from app import oidc
+        user, error = oidc.resolve_user(oidc.get_config(), {'iss': 'https://idp.example.test/realms/example',
+                                                            'sub': 'subject-x', 'preferred_username': 'alice@'})
+        self.assertIsNone(error)
+        self.assertNotEqual(auth.save_dir_key(user.user), auth.save_dir_key('alice'))
+        self.assertNotIn('@', user.user)
+
+
 if __name__ == '__main__':
     unittest.main()

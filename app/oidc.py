@@ -15,7 +15,6 @@ from flask import Blueprint, current_app, jsonify, redirect, request, session, u
 from flask_login import current_user, login_required, login_user
 from werkzeug.security import generate_password_hash
 
-from app import app_passwords
 from app.auth import (
     _effective_client_ip,
     _get_auth_protection_config,
@@ -28,6 +27,7 @@ from app.auth import (
     bump_session_version,
     refresh_own_session,
     safe_next_url as _auth_safe_next_url,
+    username_conflicts,
 )
 from app.db import db, User, utc_now
 from app.settings import (
@@ -200,7 +200,8 @@ def map_groups(cfg, groups):
 
 
 def _sanitize_username(value):
-    text = re.sub(r'[^A-Za-z0-9._@-]+', '-', str(value or '').strip()).strip('-.')
+    # Only characters that survive secure_filename, so the save folder matches the username.
+    text = re.sub(r'[^A-Za-z0-9._-]+', '-', str(value or '').strip()).strip('-.')
     return text[:USERNAME_MAX_LENGTH - 4]
 
 
@@ -219,7 +220,7 @@ def username_from_claims(cfg, claims):
 
 
 def _username_taken(name):
-    return User.query.filter_by(user=name).first() is not None or app_passwords.is_app_password_login_name(name)
+    return username_conflicts(name)
 
 
 def unique_username(base):

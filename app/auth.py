@@ -6,6 +6,7 @@ from app.db import *
 from flask_login import LoginManager
 from app.settings import load_settings, set_security_settings
 from app.utils import lookup_geoip
+from werkzeug.utils import secure_filename
 from app import app_passwords
 import hashlib
 import hmac
@@ -34,6 +35,39 @@ _ADMIN_EXISTS_CACHE_TTL_S = 30
 
 
 MIN_PASSWORD_LENGTH = 8
+
+
+def save_dir_key(username):
+    """Key of a user's save-sync folder; compared case-insensitively for case-insensitive disks."""
+    return secure_filename(str(username or '')).lower()
+
+
+def username_conflicts(username, exclude_user_id=None):
+    """True when the name, or the save folder it maps to, is already used by someone else."""
+    name = str(username or '').strip()
+    if not name:
+        return False
+    if app_passwords.is_app_password_login_name(name):
+        return True
+    key = save_dir_key(name)
+    for other in User.query.with_entities(User.id, User.user).all():
+        if exclude_user_id is not None and int(other.id) == int(exclude_user_id):
+            continue
+        if other.user == name or (key and save_dir_key(other.user) == key):
+            return True
+    return False
+
+
+def _log_save_dir_collisions():
+    seen = {}
+    for user in User.query.with_entities(User.id, User.user).all():
+        key = save_dir_key(user.user)
+        if key:
+            seen.setdefault(key, []).append(user.user)
+    for key, names in seen.items():
+        if len(names) > 1:
+            logger.warning('Users %s share the save backup folder "%s"; rename all but one of them.',
+                           ', '.join(names), key)
 
 
 def password_policy_errors(password):
@@ -1005,8 +1039,8 @@ def create_or_update_user(username, password, admin_access=False, shop_access=Fa
             user.password = generate_password_hash(password, method='scrypt')
             bump_session_version(user)
     else:
-        if app_passwords.is_app_password_login_name(username):
-            logger.error(f'Error creating user {username}, name is used by an app password')
+        if username_conflicts(username):
+            logger.error(f'Error creating user {username}, the name or its save folder is already in use')
             return
         logger.info(f'Creating new user {username}')
         new_user = User(user=username, password=generate_password_hash(password, method='scrypt'), admin_access=admin_access, shop_access=shop_access, backup_access=backup_access, cheat_access=cheat_access, max_rating=max_rating)
@@ -1055,6 +1089,7 @@ def init_users(app):
             get_setup_token()
         else:
             clear_setup_token()
+        _log_save_dir_collisions()
 
 
 # --- First-admin setup token --------------------------------------------------
@@ -1458,8 +1493,7 @@ def update_user():
         errors.extend(password_policy_errors(password))
 
     if user and username != user.user:
-        existing_user = User.query.filter_by(user=username).first()
-        if existing_user or app_passwords.is_app_password_login_name(username):
+        if username_conflicts(username, exclude_user_id=user.id):
             errors.append('Username already exists.')
 
     if user and user.admin_access and admin_access is False:
@@ -1575,9 +1609,9 @@ def signup_post():
 
     user = User.query.filter_by(user=username).first() # if this returns a user, then the user already exists in database
 
-    if user is None and app_passwords.is_app_password_login_name(username):
-        logger.error(f'Error creating user {username}, name is used by an app password')
-        return jsonify({'success': False, 'status_code': 400, 'errors': ['Username already exists.']})
+    if user is None and username_conflicts(username):
+        logger.error(f'Error creating user {username}, the name or its save folder is already in use')
+        return jsonify({'success': False, 'status_code': 400, 'errors': ['Username already exists.']}), 400
 
     if user: # if a user is found, we want to redirect back to signup page so user can try again
         logger.error(f'Error creating user {username}, user already exists')
