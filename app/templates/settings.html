@@ -888,7 +888,7 @@
                                 <input type="checkbox" class="form-check-input" id="externalTinfoilOnlyCheck"
                                     aria-describedby="externalTinfoilOnlyCheckHelp">
                                 <label class="form-check-label" for="externalTinfoilOnlyCheck">External access: Tinfoil/CyberFoil only</label>
-                                <div id="externalTinfoilOnlyCheckHelp" class="form-text">If enabled, requests from external/public IP addresses are allowed only for Tinfoil/CyberFoil shop clients (detected by the Tinfoil header set and/or matching <code>User-Agent</code>). Private/local network access is unchanged.</div>
+                                <div id="externalTinfoilOnlyCheckHelp" class="form-text">If enabled, requests from external/public IP addresses are allowed only for Tinfoil/CyberFoil shop clients (detected by the Tinfoil header set and/or matching <code>User-Agent</code>). Private/local network access is unchanged. This hides the web UI from casual visitors but is not a security boundary: any client can send those headers, so shop logins and permissions still do the protecting.</div>
                             </div>
                             <div class="form-check">
                                 <input type="checkbox" class="form-check-input" id="encryptShopCheck"

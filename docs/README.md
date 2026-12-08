@@ -2,6 +2,10 @@
 
 The main [README](../README.md) covers installation and day-to-day features. These pages go deeper on topics that need more than a README section.
 
+## Deployment
+
+- [Exposing AeroFoil to the internet](internet-exposure.md): reverse proxy, HTTPS, trusted proxies and other settings to check first
+
 ## Authentication
 
 - [Overview](authentication/README.md): local accounts, single sign-on and app passwords, and which to use when
