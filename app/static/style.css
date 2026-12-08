@@ -1373,3 +1373,142 @@ p.game-description {
         transform: translateY(0);
     }
 }
+
+
+/* ---------------------------------------------------------------------------
+   Layout fixes shared by every page and phone-sized screens.
+   ------------------------------------------------------------------------- */
+
+/* .setting-body removes the container's side padding for the Settings sidebar
+   layout; a nested .row would otherwise keep its negative gutters and push the
+   page 12px wider than the screen. */
+.setting-body:not(.settings-body) > .row {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+/* Plain containers using .setting-body (no .row inside) keep normal padding. */
+.container.setting-body {
+    padding-left: calc(var(--bs-gutter-x, 1.5rem) * 0.5);
+    padding-right: calc(var(--bs-gutter-x, 1.5rem) * 0.5);
+}
+
+@media (max-width: 576px) {
+    /* The A-Z rail moves to the bottom on phones, so the grid needs no side gutter
+       for it, and pages need room so the rail never hides the last row. */
+    #gridContainer {
+        padding-left: 12px;
+    }
+
+    body:has(#libraryAlphabetRail) #content {
+        padding-bottom: 3.5rem;
+    }
+
+    /* Reserve space for the active-filters bar only while it is shown. */
+    #activeFiltersRow:not(:has(#activeFiltersBar:not(.d-none))) {
+        min-height: 0 !important;
+        margin-bottom: 0 !important;
+    }
+
+    /* Card view: put the text under the artwork instead of over it. On narrow
+       cards the overlay grew taller than the card and clipped titles, and text
+       over bright artwork was hard to read. */
+    .game-card .game-info.card-img-overlay {
+        position: static;
+        background: rgba(15, 19, 28, 0.94);
+        border-radius: 0 0 var(--aerofoil-card-radius) var(--aerofoil-card-radius);
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        height: auto;
+        padding: 0.65rem 0.75rem 0.75rem;
+    }
+
+    .game-card .game-title {
+        -webkit-line-clamp: 3;
+        text-shadow: none;
+    }
+
+    .game-card .game-action-buttons {
+        width: 100%;
+    }
+
+    .game-card .game-action-buttons .btn {
+        flex: 1 1 auto;
+    }
+
+    /* Content details: use the whole screen and let wide tables scroll. */
+    #detailsModal .modal-dialog {
+        height: 100%;
+        margin: 0;
+        max-width: none;
+        width: 100%;
+    }
+
+    #detailsModal .modal-content {
+        border: 0;
+        border-radius: 0 !important;
+        height: 100%;
+    }
+
+    #detailsModal .table {
+        min-width: 32rem;
+    }
+
+    #detailsModal .tab-content,
+    #detailsModal .table-responsive {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* Requests: full-width search with the submit button underneath. */
+    .request-search-group {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .request-search-group > .form-control {
+        border-radius: var(--bs-border-radius) !important;
+        flex-basis: 100%;
+    }
+
+    .request-search-group > .btn {
+        border-radius: var(--bs-border-radius) !important;
+        margin-left: 0 !important;
+        width: 100%;
+    }
+
+    /* Manage: the file picker gets its own row above its buttons. */
+    .convert-single-group {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .convert-single-group > .form-select {
+        border-radius: var(--bs-border-radius) !important;
+        flex-basis: 100%;
+    }
+
+    .convert-single-group > .btn {
+        border-radius: var(--bs-border-radius) !important;
+        flex: 1 1 0;
+        margin-left: 0 !important;
+    }
+}
+
+
+/* Library cards and dialogs on phones (continued). */
+@media (max-width: 576px) {
+    .game-card .tags-container,
+    .game-card .game-status-icons {
+        justify-content: flex-start;
+        width: 100%;
+    }
+
+    .convert-single-group > .btn {
+        white-space: nowrap;
+    }
+}
+
+/* The floating A-Z rail sits above page content; keep it out of dialogs. */
+body.modal-open #libraryAlphabetRail {
+    display: none;
+}
