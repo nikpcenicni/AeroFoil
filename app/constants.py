@@ -43,6 +43,9 @@ AEROFOIL_DB = 'sqlite:///' + DB_FILE
 # Backward-compatible alias for older imports.
 OWNFOIL_DB = AEROFOIL_DB
 
+# Base URL for documentation links shown in the web UI.
+DOCS_BASE_URL = 'https://github.com/luketanti/aerofoil/blob/master/docs'
+
 DEFAULT_SETTINGS = {
     "metadata_sources": {
         "nx_versions_enabled": True,
