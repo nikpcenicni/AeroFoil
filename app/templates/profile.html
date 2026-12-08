@@ -10,7 +10,7 @@
         <h2 class="pb-2">Profile</h2>
         <p class="text-muted">Manage your account password and device app passwords.</p>
 
-        <div class="card">
+        <div class="card" id="changePasswordCard">
           <div class="card-body">
             <form id="changePasswordForm" class="row g-3" onsubmit="return false;">
               <div class="col-12">
@@ -33,6 +33,22 @@
               </div>
             </form>
             <div id="changePasswordStatus" class="alert mt-3 d-none" role="alert"></div>
+          </div>
+        </div>
+
+        <div id="ssoSection" class="d-none">
+          <h4 class="pt-4 pb-1">Single sign-on</h4>
+          <div class="card">
+            <div class="card-body">
+              <div id="ssoBanner" class="alert d-none" role="alert"></div>
+              <p class="mb-2" id="ssoStatusText"></p>
+              <div class="d-flex flex-wrap gap-2">
+                <a class="btn btn-primary d-none" id="ssoLinkBtn" href="/login/oidc?intent=link"><i class="bi bi-link-45deg"></i> <span id="ssoLinkLabel">Link account</span></a>
+                <button type="button" class="btn btn-outline-danger d-none" id="ssoUnlinkBtn">Unlink</button>
+                <button type="button" class="btn btn-outline-secondary d-none" id="ssoOnlyBtn">Use single sign-on only</button>
+              </div>
+              <div class="form-text d-none" id="ssoOnlyHint">Turns off your account password for the web UI and shop clients. Use app passwords for CyberFoil.</div>
+            </div>
           </div>
         </div>
 
@@ -189,6 +205,95 @@
 
     changePasswordBtn.addEventListener('click', changePassword);
 
+    // --- Single sign-on ---
+    const ssoErrors = {
+      cancelled: 'Linking was cancelled.',
+      failed: 'Linking failed. Try again.',
+      already_linked: 'That sign-in account is already linked to another AeroFoil user.',
+      not_configured: 'Single sign-on is not configured.',
+      unreachable: 'The sign-in provider could not be reached.',
+      blocked: 'Sign-in is blocked from this network.',
+    };
+
+    function showSsoBanner(kind, message) {
+      const banner = document.getElementById('ssoBanner');
+      banner.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning');
+      banner.classList.add(kind === 'success' ? 'alert-success' : 'alert-warning');
+      banner.textContent = message;
+    }
+
+    function renderSso(sso) {
+      const section = document.getElementById('ssoSection');
+      if (!sso || (!sso.available && !sso.linked)) {
+        section.classList.add('d-none');
+        return;
+      }
+      section.classList.remove('d-none');
+      const name = sso.display_name || 'SSO';
+      let text;
+      if (sso.auth_source === 'oidc') {
+        text = 'You sign in with ' + name + '. Your account password is turned off.';
+      } else if (sso.linked) {
+        text = 'Linked to ' + name + '. You can sign in with ' + name + ' or your password.';
+      } else {
+        text = 'Link your account to sign in with ' + name + '.';
+      }
+      document.getElementById('ssoStatusText').textContent = text;
+      document.getElementById('changePasswordCard').classList.toggle('d-none', sso.auth_source === 'oidc');
+      document.getElementById('ssoLinkLabel').textContent = 'Link ' + name + ' account';
+      document.getElementById('ssoLinkBtn').classList.toggle('d-none', !(sso.can_link && sso.available));
+      document.getElementById('ssoUnlinkBtn').classList.toggle('d-none', !sso.can_unlink);
+      document.getElementById('ssoOnlyBtn').classList.toggle('d-none', !sso.can_sso_only);
+      document.getElementById('ssoOnlyHint').classList.toggle('d-none', !sso.can_sso_only);
+      if (sso.linked && sso.auth_source === 'local' && !sso.can_sso_only && sso.sso_only_blocked_reason) {
+        document.getElementById('ssoStatusText').textContent = text + ' ' + sso.sso_only_blocked_reason;
+      }
+    }
+
+    async function loadSso() {
+      try {
+        const result = await (await fetch('/api/user/oidc')).json();
+        renderSso(result && result.sso);
+      } catch (error) {
+        renderSso(null);
+      }
+    }
+
+    async function postSso(url, confirmText) {
+      if (confirmText && !window.confirm(confirmText)) {
+        return;
+      }
+      try {
+        const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const result = await response.json();
+        if (!result || result.success !== true) {
+          const errors = (result && Array.isArray(result.errors)) ? result.errors : [];
+          showSsoBanner('warning', errors.length ? errors.join(' ') : 'Request failed.');
+          return;
+        }
+        renderSso(result.sso);
+      } catch (error) {
+        showSsoBanner('warning', 'Request failed.');
+      }
+    }
+
+    document.getElementById('ssoUnlinkBtn').addEventListener('click', function () {
+      postSso('/api/user/oidc/unlink', 'Unlink single sign-on? You will sign in with your password only.');
+    });
+    document.getElementById('ssoOnlyBtn').addEventListener('click', function () {
+      postSso('/api/user/oidc/sso-only', 'Turn off your account password? You will only be able to sign in with single sign-on. Only an admin can undo this.');
+    });
+
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('sso') === 'linked') {
+        showSsoBanner('success', 'Single sign-on account linked.');
+      } else if (params.get('sso_error')) {
+        showSsoBanner('warning', ssoErrors[params.get('sso_error')] || 'Linking failed.');
+      }
+    })();
+    loadSso();
+
     // --- App passwords ---
     const appPasswordForm = document.getElementById('appPasswordForm');
     const appPasswordUnavailable = document.getElementById('appPasswordUnavailable');
@@ -287,6 +392,27 @@
       });
     }
 
+    function applyExpiryPolicy(maxDays) {
+      Array.from(appPasswordExpirySelect.options).forEach(function (option) {
+        const days = Number(option.value || 0);
+        const allowed = maxDays <= 0 || (days > 0 && days <= maxDays);
+        option.hidden = !allowed;
+        option.disabled = !allowed;
+      });
+      if (maxDays > 0 && !Array.from(appPasswordExpirySelect.options).some(function (o) { return Number(o.value) === maxDays; })) {
+        const option = document.createElement('option');
+        option.value = String(maxDays);
+        option.textContent = 'In ' + maxDays + ' days (maximum)';
+        appPasswordExpirySelect.appendChild(option);
+      }
+      if (appPasswordExpirySelect.selectedOptions.length && appPasswordExpirySelect.selectedOptions[0].disabled) {
+        const firstAllowed = Array.from(appPasswordExpirySelect.options).find(function (o) { return !o.disabled; });
+        if (firstAllowed) {
+          appPasswordExpirySelect.value = firstAllowed.value;
+        }
+      }
+    }
+
     async function loadAppPasswords() {
       try {
         const response = await fetch('/api/user/app-passwords');
@@ -298,6 +424,7 @@
         const canCreate = allowed.indexOf('shop') !== -1;
         appPasswordForm.classList.toggle('d-none', !canCreate);
         appPasswordUnavailable.classList.toggle('d-none', canCreate);
+        applyExpiryPolicy(Number(result.max_days || 0));
         const canBackup = allowed.indexOf('backup') !== -1;
         appPasswordScopeBackupWrap.classList.toggle('d-none', !canBackup);
         if (!canBackup) {

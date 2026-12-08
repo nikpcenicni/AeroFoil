@@ -8,6 +8,8 @@ from app.settings import load_settings, set_security_settings
 from app.utils import lookup_geoip
 from app import app_passwords
 import hashlib
+import datetime
+from types import SimpleNamespace
 
 import logging
 import threading
@@ -968,8 +970,16 @@ def get_users():
             User.last_login_country,
             User.last_login_country_code,
             User.auth_source,
+            User.oidc_subject,
+            User.last_sso_login_at,
         ).all()
     ]
+    try:
+        from app import oidc
+        oidc_cfg = oidc.get_config()
+        sso_available = oidc.is_configured(oidc_cfg)
+    except Exception:
+        oidc, oidc_cfg, sso_available = None, {}, False
     try:
         app_password_counts = app_passwords.count_active_by_user()
     except Exception:
@@ -985,6 +995,14 @@ def get_users():
         item['last_login_country_code'] = item.get('last_login_country_code') or ''
         item['auth_source'] = item.get('auth_source') or 'local'
         item['app_password_count'] = int(app_password_counts.get(item.get('id'), 0))
+        item['oidc_linked'] = bool(item.get('oidc_subject'))
+        item['oidc_subject'] = item.get('oidc_subject') or ''
+        sso_ts = item.get('last_sso_login_at')
+        item['last_sso_login_at'] = int(sso_ts.replace(tzinfo=datetime.timezone.utc).timestamp()) if sso_ts else None
+        item['sso_managed_flags'] = (
+            oidc.managed_flags(oidc_cfg, SimpleNamespace(oidc_subject=item['oidc_subject']))
+            if sso_available else []
+        )
     return jsonify(all_users)
 
 
@@ -1352,11 +1370,13 @@ def list_app_passwords():
     if error_response:
         return error_response
     rows = app_passwords.list_for_user(user.id)
+    max_days = app_passwords.policy_max_days()
     return jsonify({
         'success': True,
         'user_id': user.id,
         'allowed_scopes': app_passwords.allowed_scopes_for_user(user),
-        'app_passwords': [app_passwords.serialize(row) for row in rows],
+        'max_days': max_days,
+        'app_passwords': [app_passwords.serialize(row, max_days=max_days) for row in rows],
     })
 
 

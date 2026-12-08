@@ -27,6 +27,8 @@ The project is still in development, expect things to break or change without no
   - [Save backups](#save-backups-save-sync)
   - [Requests](#requests)
 - [Usage](#usage)
+  - [Single sign-on (OIDC)](#single-sign-on-oidc)
+  - [App passwords](#app-passwords)
   - [Library](#library-administration)
   - [Content rating controls](#content-rating-controls-esrb)
   - [Game information](#game-info-titledb)
@@ -119,6 +121,7 @@ New `AEROFOIL_*` variables are preferred. Legacy `OWNFOIL_*` names are still acc
 - `AEROFOIL_TRUSTED_PROXIES`: comma-separated proxy IPs/CIDRs (default: empty), for example `172.16.0.0/12,192.168.0.0/16`.
 - `AEROFOIL_AUTH_BLOCKED_COUNTRY_CODES`: comma-separated ISO country codes to block at auth boundary (legacy `OWNFOIL_AUTH_BLOCKED_COUNTRY_CODES` also supported).
 - `AEROFOIL_AUTH_ALLOWED_COUNTRY_CODES`: comma-separated ISO country codes allowlist at auth boundary (legacy `OWNFOIL_AUTH_ALLOWED_COUNTRY_CODES` also supported).
+- `AEROFOIL_OIDC_ENABLED`, `AEROFOIL_OIDC_ISSUER`, `AEROFOIL_OIDC_CLIENT_ID`, `AEROFOIL_OIDC_CLIENT_SECRET`, `AEROFOIL_OIDC_SCOPES`, `AEROFOIL_OIDC_REDIRECT_URI`, `AEROFOIL_OIDC_DISPLAY_NAME`: configure [single sign-on](#single-sign-on-oidc). Values set here override `settings.yaml`, are read-only in the UI, and are never written to `settings.yaml` (default: unset).
 - `AEROFOIL_CONVERSION_STAGING_ENABLED`: enable fixed Docker staging path (`/app/conversion-tmp`) for temporary NSP/XCI conversion output (`true`/`false`, default: unset/disabled).
 - `AEROFOIL_CONVERSION_STAGING_DIR`: absolute path for temporary NSP/XCI conversion output (default: empty, which keeps direct in-library conversion output).
 - `SHOP_SECTIONS_CACHE_TTL_S`: cache TTL for `/api/shop/sections` (seconds). Use `none`/unset for rebuild-only (default), `0` to disable caching. Recommended: `none` for stable libraries, or `600`-`900` for periodic refresh.
@@ -165,8 +168,10 @@ By default, `python app/app.py` runs AeroFoil with the Waitress WSGI server (pro
 In CyberFoil, set the AeroFoil Remote URL in Settings:
 
  - URL: `http://<server-ip>:8465` (or `https://` if using an SSL-enabled reverse proxy) and port 443
- - Username: username as created in AeroFoil settings (if the remote is private)
- - Password: password as created in AeroFoil settings (if the remote is private)
+ - Username: your AeroFoil username, or an [app password](#app-passwords) username (if the remote is private)
+ - Password: your AeroFoil password, or the app password (if the remote is private)
+
+App passwords are recommended: each device gets its own login that you can revoke without changing your account password. Accounts that sign in with [single sign-on](#single-sign-on-oidc) must use an app password.
 
 See [CyberFoil virtual compressed streaming](#cyberfoil-virtual-compressed-streaming)
 for server-side decompression of compressed library files.
@@ -276,6 +281,82 @@ Once AeroFoil is running you can access the Remote Web UI by navigating to the `
 ## User administration
 
 AeroFoil requires an `admin` user to be created to enable Authentication for your Remote. Go to the `Settings` to create a first user that will have admin rights. Then you can add more users to your remote the same way.
+
+## Single sign-on (OIDC)
+
+AeroFoil can let users sign in to the web UI through an OpenID Connect provider such as Authentik, Keycloak, Pocket ID, Authelia or Zitadel. It is off by default and changes nothing until an admin enables it.
+
+Shop clients like CyberFoil cannot open a browser to sign in, so SSO users connect consoles with [app passwords](#app-passwords).
+
+### How it works
+
+- Users are matched by the provider's issuer and subject (`sub`). AeroFoil never links an SSO sign-in to an existing account just because the username or email matches.
+- On first sign-in AeroFoil creates the account (unless **Create accounts on first sign-in** is off). The username comes from the username claim, with `-2`, `-3` and so on added if it is taken. New accounts get shop access unless shop groups are configured.
+- Admin, shop and save-sync access can follow provider groups. Mapped permissions are updated at every sign-in; a permission with no groups configured is managed on the **Users** page. The last admin account is never demoted by a mapping.
+- SSO-only accounts cannot use the password form or account passwords over Basic auth.
+- The first admin is always created locally. SSO is offered only once an admin exists.
+
+### Setup
+
+1. In your provider, create a confidential OpenID Connect client (authorization code flow). Register the callback URL `https://<aerofoil-host>/login/oidc/callback`. The exact URL is shown under **Settings → Authentication**.
+2. In AeroFoil, open **Settings → Authentication**, enter the issuer URL, client ID and client secret, and click **Test discovery**.
+3. Optionally set the groups claim and map provider groups to admin, shop and save-sync access.
+4. Enable single sign-on and save. The login page now shows **Sign in with {name}**.
+5. Once SSO works, you can turn off **Show password login**. Local admins can still sign in at `/login?local=1` if the provider is unavailable.
+
+The same settings can be provided through environment variables (see [Environment variables](#environment-variables)) or `config/settings.yaml`:
+
+```yaml
+oidc:
+  enabled: true
+  display_name: Example SSO
+  issuer: https://auth.example.com/application/o/aerofoil
+  client_id: aerofoil
+  # Prefer AEROFOIL_OIDC_CLIENT_SECRET instead of storing the secret here.
+  client_secret: ''
+  scopes: openid profile email
+  username_claim: preferred_username
+  groups_claim: groups
+  admin_groups: [aerofoil-admins]
+  shop_groups: [aerofoil-shop]
+  backup_groups: [aerofoil-backup]
+  require_group: false
+  auto_provision: true
+  allow_local_login: true
+  disable_local_basic_auth: false
+  end_session: true
+```
+
+Behind a reverse proxy, AeroFoil builds the callback URL from `X-Forwarded-Proto` and `X-Forwarded-Host` only when the proxy is listed in `security.trusted_proxies` and `trust_proxy_headers` is enabled (see [Reverse proxy](#reverse-proxy-real-client-ip-activity-page)). Otherwise set **Redirect URI override** to the exact public callback URL.
+
+### Provider notes
+
+- **Authentik:** create an *OAuth2/OpenID Provider* and an *Application* (for example slug `aerofoil`). The issuer is `https://<authentik-host>/application/o/<slug>/`. The default `profile` scope includes a `groups` claim with group names.
+- **Keycloak:** create a client in your realm with *Client authentication* on and add the callback as a valid redirect URI. The issuer is `https://<keycloak-host>/realms/<realm>`. For groups, add a *Group Membership* mapper (claim name `groups`, *Full group path* off) to the client's dedicated scope, or use realm roles with the groups claim `realm_access.roles`.
+- **Pocket ID:** create an OIDC client with the callback URL. The issuer is your Pocket ID URL. Add `groups` to the scopes if you want to map groups.
+
+### Linking existing accounts
+
+- A signed-in local user can open **Profile → Single sign-on → Link account** and sign in at the provider. Both sign-in methods then work.
+- **Use single sign-on only** turns off the account password. It is refused for the last admin with a local password, so you always keep a recovery login.
+- Admins can link a provider subject to any user, or unlink it, from the shield button on the **Users** page. Unlinking an SSO-only account turns it back into a local account; set a new password for it afterwards.
+- The **Stale SSO** filter on the **Users** page lists SSO-linked users who have not signed in with SSO for 90 days.
+
+## App passwords
+
+App passwords are per-device logins for CyberFoil and other shop clients. They work for every account, with or without single sign-on.
+
+1. Open **Profile → App passwords**, enter a device label, choose access (Shop and/or Save sync) and an optional expiry, then click **Create app password**.
+2. Enter the shown username and password in CyberFoil. The password is shown only once. Dashes are optional and it is not case sensitive.
+3. Revoke a device from the same list at any time; it stops working on its next request.
+
+Notes:
+
+- Each app password acts for its owner: the owner's age rating, cheat access and frozen state apply, and removing the owner's access disables all their app passwords.
+- Only a hash of the password is stored. The list shows when and from which IP each one was last used.
+- Admins can list and revoke any user's app passwords from the phone button on the **Users** page.
+- **Settings → Authentication → App passwords → Maximum lifetime** limits how long app passwords last. Existing ones stop working once they are older than the limit.
+- **Require app passwords for shop clients** refuses account passwords over Basic auth for everyone.
 
 ## Content rating controls (ESRB)
 

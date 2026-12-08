@@ -27,7 +27,11 @@
                                     <button class="btn btn-outline-secondary" type="button" id="clearUserSearchBtn">Clear</button>
                                 </div>
                             </div>
-                            <div class="d-flex gap-2">
+                            <div class="d-flex gap-2 align-items-center">
+                                <div class="form-check text-nowrap mb-0" title="SSO-linked users with no single sign-on in the last 90 days">
+                                    <input class="form-check-input" type="checkbox" id="staleSsoFilterCheck">
+                                    <label class="form-check-label small" for="staleSsoFilterCheck">Stale SSO</label>
+                                </div>
                                 <select class="form-select" id="userPageSizeSelect" style="max-width: 140px;">
                                     <option value="10">10 / page</option>
                                     <option value="25" selected>25 / page</option>
@@ -189,6 +193,7 @@
                             <label class="form-check-label" for="checkboxEditUserAdminAccess">Admin</label>
                         </div>
                     </div>
+                    <div class="form-text d-none" id="editUserSsoManagedHint">Some permissions are managed by single sign-on groups and are updated at each sign-in.</div>
                 </div>
                 <div class="mb-3">
                     <label for="editUserMaxRatingSelect" class="form-label">Max rating</label>
@@ -315,6 +320,34 @@
                             <tr><td colspan="6" class="text-muted">Loading history...</td></tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="userSsoModal" tabindex="-1" aria-labelledby="userSsoModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h1 class="modal-title fs-5" id="userSsoModalLabel">Single sign-on</h1>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="userSsoStatus" class="alert d-none" role="alert"></div>
+                <p id="userSsoSummary" class="mb-2"></p>
+                <div id="userSsoLinked" class="d-none">
+                    <div class="small text-muted">Subject</div>
+                    <div class="mb-3"><code id="userSsoSubject"></code></div>
+                    <button type="button" class="btn btn-outline-danger" id="userSsoUnlinkBtn">Unlink</button>
+                </div>
+                <div id="userSsoUnlinked" class="d-none">
+                    <label for="userSsoSubjectInput" class="form-label">Link by provider subject (<code>sub</code>)</label>
+                    <div class="input-group">
+                        <input type="text" class="form-control" id="userSsoSubjectInput" autocomplete="off" placeholder="Subject from the identity provider">
+                        <button type="button" class="btn btn-primary" id="userSsoLinkBtn">Link</button>
+                    </div>
+                    <div class="form-text">The user can then sign in with single sign-on as this account. Users can also link themselves from their Profile page.</div>
                 </div>
             </div>
         </div>
@@ -519,11 +552,17 @@
         return RATING_LABELS[String(value)] || ('age ' + value);
     }
 
+    const STALE_SSO_DAYS = 90;
+
     function _filteredUsers() {
         const q = (getInputVal('userSearchInput') || '').trim().toLowerCase();
         let users = allUsers || [];
         if (q) {
             users = users.filter(u => (u['user'] || '').toLowerCase().includes(q));
+        }
+        if ($('#staleSsoFilterCheck').is(':checked')) {
+            const cutoff = Date.now() / 1000 - STALE_SSO_DAYS * 86400;
+            users = users.filter(u => u['oidc_linked'] && (!u['last_sso_login_at'] || Number(u['last_sso_login_at']) < cutoff));
         }
         users = users.slice();
         users.sort((a, b) => {
@@ -716,6 +755,11 @@
             if (user['frozen']) {
                 badges += '<span class="badge text-bg-warning me-1">Frozen</span>';
             }
+            if (user['auth_source'] === 'oidc') {
+                badges += '<span class="badge text-bg-light me-1" title="Signs in with single sign-on only">SSO</span>';
+            } else if (user['oidc_linked']) {
+                badges += '<span class="badge text-bg-light me-1" title="Can sign in with single sign-on or a password">SSO linked</span>';
+            }
             if (isAdmin) {
                 badges += '<span class="badge text-bg-danger me-1">Admin</span>';
             }
@@ -766,6 +810,9 @@
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#userHistoryModal" data-bs-title="View history" data-bs-placement="top"'
                 + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '">'
                 + '<i class="bi bi-clock-history"></i></button>'
+                + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#userSsoModal" data-bs-title="Single sign-on" data-bs-placement="top"'
+                + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '">'
+                + '<i class="bi bi-shield-lock"></i></button>'
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#userAppPasswordsModal" data-bs-title="App passwords" data-bs-placement="top"'
                 + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '">'
                 + '<i class="bi bi-phone"></i>' + (Number(user['app_password_count'] || 0) > 0 ? ' <span class="small">' + Number(user['app_password_count']) + '</span>' : '') + '</button>'
@@ -1109,8 +1156,103 @@
             }
             $('#editUserNameInput').removeClass('is-invalid');
             $('#editUserNameFeedback').text('Username is required.');
+
+            const editedUser = (allUsers || []).find(u => String(u['id']) === String(editUserId)) || {};
+            const managed = Array.isArray(editedUser['sso_managed_flags']) ? editedUser['sso_managed_flags'] : [];
+            const flagInputs = {
+                admin_access: '#checkboxEditUserAdminAccess',
+                shop_access: '#checkboxEditUserShopAccess',
+                backup_access: '#checkboxEditUserBackupAccess',
+            };
+            managed.forEach(flag => {
+                if (flagInputs[flag]) {
+                    $(flagInputs[flag]).attr('disabled', true);
+                }
+            });
+            $('#editUserSsoManagedHint').toggleClass('d-none', managed.length === 0);
         })
     }
+
+    let ssoUserId = null;
+    const userSsoModal = $('#userSsoModal');
+
+    function renderUserSso() {
+        const user = (allUsers || []).find(u => String(u['id']) === String(ssoUserId)) || {};
+        const linked = !!user['oidc_linked'];
+        let summary;
+        if (user['auth_source'] === 'oidc') {
+            summary = 'Signs in with single sign-on only.';
+        } else if (linked) {
+            summary = 'Can sign in with single sign-on or a password.';
+        } else {
+            summary = 'Not linked to single sign-on.';
+        }
+        if (linked) {
+            summary += user['last_sso_login_at'] ? ' Last SSO sign-in: ' + _formatTimestamp(user['last_sso_login_at']) + '.' : ' Has not signed in with SSO yet.';
+        }
+        $('#userSsoSummary').text(summary);
+        $('#userSsoSubject').text(user['oidc_subject'] || '');
+        $('#userSsoLinked').toggleClass('d-none', !linked);
+        $('#userSsoUnlinked').toggleClass('d-none', linked);
+    }
+
+    function showUserSsoStatus(kind, message) {
+        $('#userSsoStatus').removeClass('d-none alert-success alert-danger alert-warning')
+            .addClass(kind === 'success' ? 'alert-success' : (kind === 'warning' ? 'alert-warning' : 'alert-danger'))
+            .text(message);
+    }
+
+    function userSsoRequest(url, data, successMessage) {
+        $.ajax({
+            url: url,
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify(data),
+            success: function (result) {
+                const notes = (result && Array.isArray(result.notes)) ? result.notes : [];
+                $.getJSON('/api/users', function (users) {
+                    allUsers = users || [];
+                    renderUsers();
+                    renderUserSso();
+                    showUserSsoStatus(notes.length ? 'warning' : 'success', [successMessage].concat(notes).join(' '));
+                });
+            },
+            error: function (xhr) {
+                const errors = (xhr.responseJSON && Array.isArray(xhr.responseJSON.errors)) ? xhr.responseJSON.errors : [];
+                showUserSsoStatus('danger', errors.length ? errors.join(' ') : 'Request failed.');
+            }
+        });
+    }
+
+    if (userSsoModal) {
+        userSsoModal.on('show.bs.modal', event => {
+            const button = event.relatedTarget;
+            ssoUserId = button.getAttribute('data-bs-id');
+            $('#userSsoModalLabel').text('Single sign-on for ' + (button.getAttribute('data-bs-user') || 'user'));
+            $('#userSsoStatus').addClass('d-none').text('');
+            setInputVal('userSsoSubjectInput', '');
+            renderUserSso();
+        });
+        $('#userSsoUnlinkBtn').on('click', function () {
+            if (!window.confirm('Unlink single sign-on for this user?')) {
+                return;
+            }
+            userSsoRequest('/api/user/oidc/unlink', { user_id: ssoUserId }, 'Unlinked.');
+        });
+        $('#userSsoLinkBtn').on('click', function () {
+            const subject = (getInputVal('userSsoSubjectInput') || '').trim();
+            if (!subject) {
+                showUserSsoStatus('warning', 'Enter the subject from the identity provider.');
+                return;
+            }
+            userSsoRequest('/api/user/oidc/link-subject', { user_id: ssoUserId, subject: subject }, 'Linked.');
+        });
+    }
+
+    $('#staleSsoFilterCheck').on('change', function () {
+        currentPage = 1;
+        renderUsers();
+    });
 
     function submitModifyUser() {
         let formOk = true;

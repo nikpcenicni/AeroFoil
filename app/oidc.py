@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlparse
 
 import requests
 from flask import Blueprint, current_app, jsonify, redirect, request, session, url_for
-from flask_login import current_user, login_user
+from flask_login import current_user, login_required, login_user
 from werkzeug.security import generate_password_hash
 
 from app import app_passwords
@@ -26,7 +26,7 @@ from app.auth import (
     access_required,
     admin_account_created,
 )
-from app.db import db, User
+from app.db import db, User, utc_now
 from app.settings import (
     OIDC_SECRET_MASK,
     get_effective_oidc_settings,
@@ -53,6 +53,7 @@ ERROR_MESSAGES = {
     'frozen': 'Your account is frozen.',
     'unreachable': 'The sign-in provider could not be reached. Try again or use local login.',
     'blocked': 'Sign-in is blocked from this network.',
+    'already_linked': 'That sign-in account is already linked to another AeroFoil user.',
 }
 
 _client_lock = threading.Lock()
@@ -73,6 +74,11 @@ def is_configured(cfg=None):
 def is_available(cfg=None):
     """SSO is offered only once an admin exists; the first admin is always local."""
     return is_configured(cfg) and admin_account_created()
+
+
+def normalize_issuer(issuer):
+    """Compare issuers without a trailing slash; some providers publish one, some do not."""
+    return str(issuer or '').strip().rstrip('/')
 
 
 def discovery_url(issuer):
@@ -248,7 +254,7 @@ def _apply_flags(user, mapped):
 
 def resolve_user(cfg, claims):
     """Find or provision the user for validated claims. Returns (user, error_code)."""
-    issuer = str(claims.get('iss') or '').strip()
+    issuer = normalize_issuer(claims.get('iss'))
     subject = str(claims.get('sub') or '').strip()
     if not issuer or not subject:
         return None, 'failed'
@@ -286,37 +292,95 @@ def resolve_user(cfg, claims):
 
 # --- Routes -----------------------------------------------------------------
 
+def _flow_error(flow, code):
+    if flow.get('intent') == 'link':
+        return redirect(url_for('auth.profile', sso_error=code))
+    return login_error_redirect(code)
+
+
 @oidc_blueprint.route('/login/oidc')
 def start():
     cfg = get_config()
+    linking = request.args.get('intent') == 'link'
     if not is_available(cfg):
-        return login_error_redirect('not_configured')
-    if current_user.is_authenticated:
-        return redirect(safe_next_url(request.args.get('next')))
-    session[SESSION_FLOW_KEY] = {'next': safe_next_url(request.args.get('next'))}
+        return _flow_error({'intent': 'link' if linking else ''}, 'not_configured')
+    if linking:
+        if not current_user.is_authenticated:
+            return redirect(url_for('auth.login', next=url_for('auth.profile')))
+        if str(getattr(current_user, 'auth_source', 'local') or 'local') != 'local':
+            return redirect(url_for('auth.profile'))
+        session[SESSION_FLOW_KEY] = {'next': url_for('auth.profile'), 'intent': 'link', 'user_id': current_user.id}
+    else:
+        if current_user.is_authenticated:
+            return redirect(safe_next_url(request.args.get('next')))
+        session[SESSION_FLOW_KEY] = {'next': safe_next_url(request.args.get('next'))}
     try:
         return get_client(cfg).authorize_redirect(callback_url(cfg))
     except Exception as exc:
         logger.warning('SSO start failed: %s', exc)
         reset_client_cache()
-        return login_error_redirect('unreachable')
+        return _flow_error(session.get(SESSION_FLOW_KEY) or {}, 'unreachable')
+
+
+def _merge_userinfo_groups(cfg, client, token, claims):
+    """Some providers only expose groups on the userinfo endpoint."""
+    if extract_groups(claims, cfg.get('groups_claim')) is not None:
+        return
+    if not any(cfg.get(key) for key in ('admin_groups', 'shop_groups', 'backup_groups')):
+        return
+    try:
+        extra = dict(client.userinfo(token=token) or {})
+        if str(extra.get('sub') or '') == str(claims.get('sub') or ''):
+            for key, value in extra.items():
+                claims.setdefault(key, value)
+    except Exception as exc:
+        logger.info('SSO userinfo lookup failed: %s', exc)
+
+
+def link_identity(user, issuer, subject):
+    """Attach an SSO identity to a user. Returns an error code or None."""
+    issuer = normalize_issuer(issuer)
+    subject = str(subject or '').strip()
+    if not issuer or not subject:
+        return 'failed'
+    owner = User.query.filter_by(oidc_issuer=issuer, oidc_subject=subject).first()
+    if owner is not None and owner.id != user.id:
+        return 'already_linked'
+    user.oidc_issuer = issuer
+    user.oidc_subject = subject
+    db.session.commit()
+    return None
+
+
+def _finish_link(flow, claims):
+    user_id = flow.get('user_id')
+    if not current_user.is_authenticated or int(getattr(current_user, 'id', 0) or 0) != int(user_id or -1):
+        return _flow_error(flow, 'failed')
+    user = db.session.get(User, int(user_id))
+    error = link_identity(user, claims.get('iss'), claims.get('sub'))
+    if error:
+        _log_login_event(f'oidc_link_failed_{error}', username=user.user, ok=False, status_code=409, window_s=15)
+        return _flow_error(flow, error)
+    _log_login_event('oidc_link', username=user.user, ok=True, status_code=200, window_s=0)
+    logger.info('Linked SSO identity to user %s.', user.user)
+    return redirect(url_for('auth.profile', sso='linked'))
 
 
 @oidc_blueprint.route('/login/oidc/callback')
 def callback():
     from authlib.integrations.base_client import OAuthError
 
+    flow = session.pop(SESSION_FLOW_KEY, None) or {}
     cfg = get_config()
     if not is_available(cfg):
-        return login_error_redirect('not_configured')
+        return _flow_error(flow, 'not_configured')
 
     settings = load_settings()
     blocked, _, _ = _is_ip_blocked(_effective_client_ip(settings), _get_auth_protection_config(settings))
     if blocked:
         _log_login_event('oidc_login_blocked_ip', username=None, ok=False, status_code=403, window_s=15)
-        return login_error_redirect('blocked')
+        return _flow_error(flow, 'blocked')
 
-    flow = session.pop(SESSION_FLOW_KEY, None) or {}
     client = get_client(cfg)
     try:
         token = client.authorize_access_token()
@@ -324,35 +388,29 @@ def callback():
         code = 'cancelled' if getattr(exc, 'error', '') == 'access_denied' else 'failed'
         logger.warning('SSO callback rejected: %s', exc)
         _log_login_event(f'oidc_login_failed_{code}', username=None, ok=False, status_code=401, window_s=15)
-        return login_error_redirect(code)
+        return _flow_error(flow, code)
     except Exception as exc:
         logger.warning('SSO callback failed: %s', exc)
         _log_login_event('oidc_login_failed_error', username=None, ok=False, status_code=401, window_s=15)
-        return login_error_redirect('failed')
+        return _flow_error(flow, 'failed')
 
     claims = dict(token.get('userinfo') or {})
     if not claims:
         logger.warning('SSO callback returned no ID token claims.')
-        return login_error_redirect('failed')
+        return _flow_error(flow, 'failed')
 
-    if extract_groups(claims, cfg.get('groups_claim')) is None and any(
-        cfg.get(key) for key in ('admin_groups', 'shop_groups', 'backup_groups')
-    ):
-        # Some providers only expose groups on the userinfo endpoint.
-        try:
-            extra = dict(client.userinfo(token=token) or {})
-            if str(extra.get('sub') or '') == str(claims.get('sub') or ''):
-                for key, value in extra.items():
-                    claims.setdefault(key, value)
-        except Exception as exc:
-            logger.info('SSO userinfo lookup failed: %s', exc)
+    if flow.get('intent') == 'link':
+        return _finish_link(flow, claims)
 
+    _merge_userinfo_groups(cfg, client, token, claims)
     user, error = resolve_user(cfg, claims)
     username = getattr(user, 'user', None)
     if error:
         _log_login_event(f'oidc_login_failed_{error}', username=username, ok=False, status_code=403, window_s=15)
         return login_error_redirect(error)
 
+    user.last_sso_login_at = utc_now()
+    db.session.commit()
     login_user(user, remember=False)
     session[SESSION_SOURCE_KEY] = True
     _log_login_event('oidc_login_success', username=username, ok=True, status_code=200, window_s=0)
@@ -416,6 +474,7 @@ def settings_payload(settings=None):
     except Exception:
         payload['callback_url'] = ''
     payload['errors'] = validate_oidc_settings(effective)
+    payload['app_password_max_days'] = int(((settings or {}).get('security') or {}).get('app_password_max_days') or 0)
     return payload
 
 
@@ -465,9 +524,19 @@ def get_oidc_settings_api():
 def set_oidc_settings_api():
     from app.settings import set_oidc_settings, _normalize_oidc_settings
 
+    from app.settings import set_security_settings
+
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'errors': ['Invalid request.']}), 400
+    max_days = None
+    if 'app_password_max_days' in data:
+        try:
+            max_days = int(data.get('app_password_max_days') or 0)
+        except (TypeError, ValueError):
+            max_days = -1
+        if max_days < 0 or max_days > 3650:
+            return jsonify({'success': False, 'errors': ['App password lifetime must be between 0 and 3650 days.']}), 400
     allowed = set((load_settings().get('oidc') or {}).keys())
     updates = {key: value for key, value in data.items() if key in allowed}
     # Fields controlled by environment variables are read-only in the UI.
@@ -483,6 +552,8 @@ def set_oidc_settings_api():
         return jsonify({'success': False, 'errors': errors}), 400
 
     set_oidc_settings(updates)
+    if max_days is not None:
+        set_security_settings({'app_password_max_days': max_days})
     reset_client_cache()
     logger.info('OIDC settings updated.')
     return jsonify({'success': True, 'errors': [], 'oidc': settings_payload()})
@@ -496,3 +567,133 @@ def test_oidc_settings_api():
     if 'issuer' in get_oidc_env_overrides() or not issuer:
         issuer = get_config().get('issuer')
     return jsonify(test_discovery(issuer))
+
+
+# --- Account linking --------------------------------------------------------
+
+def managed_flags(cfg, user):
+    """Permission flags that group mappings overwrite at each SSO sign-in for this user."""
+    if not is_configured(cfg) or not getattr(user, 'oidc_subject', None):
+        return []
+    out = []
+    for flag, key in (('admin_access', 'admin_groups'), ('shop_access', 'shop_groups'),
+                      ('backup_access', 'backup_groups')):
+        if cfg.get(key):
+            out.append(flag)
+    return out
+
+
+def _other_local_admin_exists(user):
+    return User.query.filter(
+        User.admin_access.is_(True),
+        User.auth_source == 'local',
+        User.id != user.id,
+    ).count() > 0
+
+
+def account_status(user, cfg=None):
+    cfg = cfg if cfg is not None else get_config()
+    linked = bool(getattr(user, 'oidc_subject', None))
+    local = str(getattr(user, 'auth_source', 'local') or 'local') == 'local'
+    sso_only_blocked = ''
+    if linked and local and bool(user.admin_access) and not _other_local_admin_exists(user):
+        sso_only_blocked = 'Keep at least one admin with a local password for recovery.'
+    return {
+        'available': is_available(cfg),
+        'display_name': cfg.get('display_name') or 'SSO',
+        'linked': linked,
+        'auth_source': 'local' if local else 'oidc',
+        'subject': getattr(user, 'oidc_subject', None) or '',
+        'issuer': getattr(user, 'oidc_issuer', None) or '',
+        'can_link': local and not linked,
+        'can_unlink': local and linked,
+        'can_sso_only': local and linked and not sso_only_blocked,
+        'sso_only_blocked_reason': sso_only_blocked,
+    }
+
+
+@oidc_blueprint.route('/api/user/oidc', methods=['GET'])
+@login_required
+def account_status_api():
+    user = db.session.get(User, int(current_user.id))
+    return jsonify({'success': True, 'sso': account_status(user)})
+
+
+def _target_user(data):
+    """Resolve the user to act on; non-admins may only act on themselves."""
+    requester = db.session.get(User, int(current_user.id))
+    raw_id = (data or {}).get('user_id')
+    if raw_id in (None, ''):
+        return requester, requester, None
+    try:
+        target_id = int(raw_id)
+    except (TypeError, ValueError):
+        return requester, None, (jsonify({'success': False, 'errors': ['Invalid user id.']}), 400)
+    if target_id != requester.id and not bool(requester.admin_access):
+        return requester, None, (jsonify({'success': False, 'errors': ['Forbidden.']}), 403)
+    target = db.session.get(User, target_id)
+    if target is None:
+        return requester, None, (jsonify({'success': False, 'errors': ['User not found.']}), 404)
+    return requester, target, None
+
+
+@oidc_blueprint.route('/api/user/oidc/unlink', methods=['POST'])
+@login_required
+def unlink_api():
+    requester, target, error_response = _target_user(request.get_json(silent=True) or {})
+    if error_response:
+        return error_response
+    acting_as_admin = target.id != requester.id or bool(requester.admin_access)
+    is_local = str(target.auth_source or 'local') == 'local'
+    if not target.oidc_subject:
+        return jsonify({'success': False, 'errors': ['No single sign-on account is linked.']}), 400
+    if not is_local and not acting_as_admin:
+        return jsonify({'success': False, 'errors': ['Ask an admin to unlink an SSO-only account.']}), 400
+    notes = []
+    target.oidc_issuer = None
+    target.oidc_subject = None
+    if not is_local:
+        # The stored password is random, so an admin must set one before the user can sign in.
+        target.auth_source = 'local'
+        notes.append('Set a new password for this user before they can sign in.')
+    db.session.commit()
+    _log_login_event('oidc_unlink', username=target.user, ok=True, status_code=200, window_s=0)
+    logger.info('Unlinked SSO identity from user %s.', target.user)
+    return jsonify({'success': True, 'notes': notes, 'sso': account_status(target)})
+
+
+@oidc_blueprint.route('/api/user/oidc/sso-only', methods=['POST'])
+@login_required
+def sso_only_api():
+    user = db.session.get(User, int(current_user.id))
+    status = account_status(user)
+    if not status['can_sso_only']:
+        reason = status['sso_only_blocked_reason'] or 'Link a single sign-on account first.'
+        return jsonify({'success': False, 'errors': [reason]}), 400
+    user.auth_source = 'oidc'
+    user.password = generate_password_hash(secrets.token_urlsafe(48), method='scrypt')
+    db.session.commit()
+    _log_login_event('oidc_sso_only', username=user.user, ok=True, status_code=200, window_s=0)
+    logger.info('User %s switched to SSO-only sign-in.', user.user)
+    return jsonify({'success': True, 'sso': account_status(user)})
+
+
+@oidc_blueprint.route('/api/user/oidc/link-subject', methods=['POST'])
+@access_required('admin')
+def link_subject_api():
+    data = request.get_json(silent=True) or {}
+    try:
+        target = db.session.get(User, int(data.get('user_id')))
+    except (TypeError, ValueError):
+        target = None
+    if target is None:
+        return jsonify({'success': False, 'errors': ['User not found.']}), 404
+    issuer = str(data.get('issuer') or '').strip().rstrip('/') or get_config().get('issuer')
+    error = link_identity(target, issuer, data.get('subject'))
+    if error == 'already_linked':
+        return jsonify({'success': False, 'errors': [ERROR_MESSAGES['already_linked']]}), 409
+    if error:
+        return jsonify({'success': False, 'errors': ['Issuer and subject are required.']}), 400
+    _log_login_event('oidc_link', username=target.user, ok=True, status_code=200, window_s=0)
+    logger.info('Admin linked SSO subject to user %s.', target.user)
+    return jsonify({'success': True, 'sso': account_status(target)})
