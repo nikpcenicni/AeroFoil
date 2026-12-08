@@ -115,5 +115,56 @@ class PasswordPolicyTests(OidcTestBase):
         self.assertFalse(response.get_json()['success'])
 
 
+class SetupTokenTests(OidcTestBase):
+    def setUp(self):
+        super().setUp()
+        from pathlib import Path
+        from unittest.mock import patch
+        self.tmp = Path(__file__).resolve().parents[1] / '.tmp' / 'setup-token-tests'
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.config_patch = patch('app.auth.CONFIG_DIR', str(self.tmp))
+        self.config_patch.start()
+        self.security_patch = patch('app.auth.set_security_settings')
+        self.security_patch.start()
+        auth.clear_setup_token()
+
+    def tearDown(self):
+        auth.clear_setup_token()
+        self.security_patch.stop()
+        self.config_patch.stop()
+        super().tearDown()
+
+    def signup(self, token=None):
+        body = {'user': 'example-admin', 'password': 'example-admin-pass', 'admin_access': True,
+                'shop_access': True, 'backup_access': True}
+        if token is not None:
+            body['setup_token'] = token
+        return self.flask_app.test_client().post('/api/user/signup', json=body,
+                                                 environ_base={'REMOTE_ADDR': '127.0.0.1'})
+
+    def test_first_admin_requires_setup_token(self):
+        self.assertEqual(self.signup().status_code, 403)
+        self.assertEqual(self.signup('wrong-token').status_code, 403)
+        self.assertEqual(auth.User.query.count(), 0)
+
+    def test_first_admin_with_token_succeeds_and_clears_it(self):
+        token = auth.get_setup_token()
+        token_file = self.tmp / 'setup-token.txt'
+        self.assertEqual(token_file.read_text().strip(), token)
+        response = self.signup(token)
+        self.assertTrue(response.get_json()['success'])
+        self.assertEqual(auth.User.query.count(), 1)
+        self.assertFalse(token_file.exists())
+
+    def test_forwarding_headers_from_untrusted_peer_block_setup(self):
+        for header in ('X-Real-IP', 'Forwarded', 'CF-Connecting-IP', 'X-Forwarded-Host'):
+            with self.subTest(header=header):
+                with self.flask_app.test_request_context('/users', headers={header: '203.0.113.9'},
+                                                         environ_base={'REMOTE_ADDR': '127.0.0.1'}):
+                    self.assertFalse(auth._bootstrap_request_allowed(self.settings))
+        with self.flask_app.test_request_context('/users', environ_base={'REMOTE_ADDR': '127.0.0.1'}):
+            self.assertTrue(auth._bootstrap_request_allowed(self.settings))
+
+
 if __name__ == '__main__':
     unittest.main()

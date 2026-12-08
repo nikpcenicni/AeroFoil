@@ -15,6 +15,13 @@
                     <h4 class="alert-heading">Create an admin account</h4>
                     <p class="mb-0">Authentication is currently disabled until an admin account exists. Create the first admin user below.</p>
                 </div>
+                <div class="card mb-3">
+                    <div class="card-body">
+                        <label for="inputSetupToken" class="form-label">Setup token</label>
+                        <input type="text" class="form-control" id="inputSetupToken" autocomplete="off" spellcheck="false">
+                        <div class="form-text">Printed in the server log at startup (for Docker: <code>docker logs aerofoil</code>) and saved in <code>config/setup-token.txt</code>.</div>
+                    </div>
+                </div>
                 {% endif %}
 
                 <div class="card mb-3">
@@ -1100,6 +1107,9 @@
             cheat_access: cheat_access,
             admin_access: admin_access,
             max_rating: max_rating,
+        }
+        if ($('#inputSetupToken').length) {
+            data.setup_token = ($('#inputSetupToken').val() || '').trim();
         }
 
         $.ajax({

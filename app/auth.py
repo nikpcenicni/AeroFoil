@@ -8,6 +8,8 @@ from app.settings import load_settings, set_security_settings
 from app.utils import lookup_geoip
 from app import app_passwords
 import hashlib
+import hmac
+import secrets
 import datetime
 from types import SimpleNamespace
 
@@ -585,9 +587,14 @@ def _bootstrap_request_allowed(settings: dict) -> bool:
     """
     peer = _peer_ip()
     xff = (request.headers.get('X-Forwarded-For') or '').strip()
+    forwarded = any(
+        (request.headers.get(name) or '').strip()
+        for name in ('X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'CF-Connecting-IP',
+                     'True-Client-IP', 'X-Forwarded-Host')
+    )
 
-    if xff:
-        # Don't trust XFF unless explicitly configured and peer is trusted.
+    if forwarded:
+        # Don't trust forwarding headers unless explicitly configured and the peer is trusted.
         if not _trust_proxy_headers(settings) or not _peer_is_trusted_proxy(settings):
             return False
         client = _effective_client_ip(settings)
@@ -940,6 +947,55 @@ def init_users(app):
             init_user_from_environment(environment_name="USER_ADMIN", admin=True)
         if os.environ.get('USER_GUEST_NAME') is not None:
             init_user_from_environment(environment_name="USER_GUEST", admin=False)
+        if not admin_account_created():
+            get_setup_token()
+        else:
+            clear_setup_token()
+
+
+# --- First-admin setup token --------------------------------------------------
+# While no admin exists, creating the first admin requires a one-time token that
+# is printed in the server log and written to config/setup-token.txt. This stops
+# anyone who can reach a fresh install from claiming it, including behind a proxy
+# that hides the client's address.
+_setup_token_lock = threading.Lock()
+_setup_token = {'value': None}
+
+
+def _setup_token_path():
+    return os.path.join(CONFIG_DIR, 'setup-token.txt')
+
+
+def get_setup_token():
+    with _setup_token_lock:
+        if _setup_token['value']:
+            return _setup_token['value']
+        token = secrets.token_urlsafe(18)
+        _setup_token['value'] = token
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            path = _setup_token_path()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(token + '\n')
+        except OSError as e:
+            logger.warning(f'Could not write the setup token file: {e}')
+        logger.warning('No admin account exists. Setup token for creating the first admin: %s', token)
+        return token
+
+
+def clear_setup_token():
+    with _setup_token_lock:
+        _setup_token['value'] = None
+        try:
+            os.remove(_setup_token_path())
+        except OSError:
+            pass
+
+
+def setup_token_valid(candidate):
+    expected = get_setup_token()
+    return bool(candidate) and hmac.compare_digest(str(candidate).strip(), expected)
 
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
@@ -1395,6 +1451,10 @@ def signup_post():
     policy_errors = password_policy_errors(password)
     if policy_errors:
         return jsonify({'success': False, 'status_code': 400, 'errors': policy_errors}), 400
+    if not admin_account_created() and not setup_token_valid(data.get('setup_token')):
+        logger.warning('Rejected first-admin signup without a valid setup token.')
+        return jsonify({'success': False, 'status_code': 403, 'errors': [
+            'Enter the setup token from the server log or config/setup-token.txt.']}), 403
     if admin_access:
         shop_access = True
         backup_access = True
@@ -1436,6 +1496,7 @@ def signup_post():
 
     if not existing_admin and admin_access:
         logger.debug('First admin account created')
+        clear_setup_token()
         try:
             set_security_settings({'setup_complete': True})
         except Exception:
