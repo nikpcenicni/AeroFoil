@@ -2026,14 +2026,41 @@ def _save_sync_write_metadata(path, data):
     os.replace(temp_path, path)
 
 
+MAX_SAVE_EXTRACT_BYTES = MAX_SAVE_UPLOAD_SIZE
+MAX_SAVE_ARCHIVE_ENTRIES = 20000
+
+
+def _save_sync_quota_bytes():
+    """Per-user save storage limit in bytes (0 = unlimited)."""
+    megabytes = _read_int_env('AEROFOIL_SAVE_SYNC_QUOTA_MB', 10240, minimum=0, maximum=10 * 1024 * 1024)
+    return int(megabytes) * 1024 * 1024
+
+
+def _save_sync_usage_bytes(user):
+    total = 0
+    for root, _dirs, files in os.walk(_save_sync_user_dir(user)):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
+
+
 def _save_sync_safe_extract_zip(archive_path, dest_dir):
     with zipfile.ZipFile(archive_path, 'r') as archive:
         names = archive.namelist()
         if not names:
             raise ValueError('Save archive is empty.')
+        members = archive.infolist()
+        if len(members) > MAX_SAVE_ARCHIVE_ENTRIES:
+            raise ValueError('Save archive has too many entries.')
+        if sum(int(member.file_size or 0) for member in members) > MAX_SAVE_EXTRACT_BYTES:
+            raise ValueError('Save archive is too large when extracted.')
         os.makedirs(dest_dir, exist_ok=True)
         dest_root = os.path.abspath(dest_dir)
-        for member in archive.infolist():
+        extracted = 0
+        for member in members:
             member_name = str(member.filename or '')
             if not member_name or member_name.endswith('/'):
                 continue
@@ -2044,7 +2071,15 @@ def _save_sync_safe_extract_zip(archive_path, dest_dir):
             parent_dir = os.path.dirname(target_path)
             os.makedirs(parent_dir, exist_ok=True)
             with archive.open(member, 'r') as src, open(target_path, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
+                # Count real bytes: a crafted archive can declare small sizes.
+                while True:
+                    block = src.read(1024 * 1024)
+                    if not block:
+                        break
+                    extracted += len(block)
+                    if extracted > MAX_SAVE_EXTRACT_BYTES:
+                        raise ValueError('Save archive is too large when extracted.')
+                    dst.write(block)
 
 
 def _save_sync_clear_directory(path):
@@ -6487,6 +6522,10 @@ def upload_save_api(title_id):
     if file_size > MAX_SAVE_UPLOAD_SIZE:
         limit_gb = MAX_SAVE_UPLOAD_SIZE // (1024 * 1024 * 1024)
         return api_error(f'Save archive exceeds maximum limit of {limit_gb}GB.', 400)
+    quota = _save_sync_quota_bytes()
+    if quota and _save_sync_usage_bytes(user) + file_size > quota:
+        quota_gb = quota / (1024 * 1024 * 1024)
+        return api_error(f'Save storage limit of {quota_gb:g} GB reached. Delete old backups and try again.', 413)
 
     note = _save_sync_resolve_note()
     save_id = _save_sync_generate_save_id(note)

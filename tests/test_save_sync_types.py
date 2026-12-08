@@ -39,6 +39,8 @@ def load_save_routes():
                      send_from_directory=send_from_directory, secure_filename=secure_filename,
                      MAX_TITLE_ID_LENGTH=16, MAX_SAVE_ID_LENGTH=96,
                      MAX_SAVE_NOTE_LENGTH=120, MAX_SAVE_UPLOAD_SIZE=1024 * 1024,
+                     MAX_SAVE_EXTRACT_BYTES=1024 * 1024, MAX_SAVE_ARCHIVE_ENTRIES=20000,
+                     _read_int_env=lambda key, default, **kwargs: default,
                      SAVE_ID_RE=re.compile(r'^[A-Za-z0-9._-]+$'),
                      _is_cyberfoil_request=lambda: True,
                      titles=SimpleNamespace(load_titledb=lambda: False, release_titledb=lambda: None))
