@@ -12,6 +12,7 @@ concurrency:
 permissions:
   contents: read
   packages: write
+  id-token: write
 
 jobs:
   metadata:
@@ -52,3 +53,57 @@ jobs:
       image: ${{ needs.metadata.outputs.image }}
       tags: ${{ needs.metadata.outputs.tags }}
       cache_scope: release
+
+  release:
+    name: Publish GitHub release
+    needs: [metadata, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ needs.metadata.outputs.image }}
+          IMAGE_TAGS: ${{ needs.metadata.outputs.tags }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          SIGNER: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/docker-native-build.yml@${{ github.ref }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          version=${TAG#v}
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo '## Container image'
+            echo ''
+            echo 'Pin this release by digest (tags can be moved, digests cannot):'
+            echo ''
+            echo '```'
+            echo "$IMAGE:$version@$DIGEST"
+            echo '```'
+            echo ''
+            echo 'Tags pointing at this digest:'
+            echo ''
+            while IFS= read -r tag; do
+              if [[ -n "$tag" ]]; then echo "- \`$tag\`"; fi
+            done <<< "$IMAGE_TAGS"
+            echo ''
+            echo 'The image is signed with cosign (keyless, GitHub Actions OIDC). Verify it with:'
+            echo ''
+            echo '```sh'
+            echo "cosign verify $IMAGE@$DIGEST \\"
+            echo '  --certificate-oidc-issuer https://token.actions.githubusercontent.com \'
+            echo "  --certificate-identity $SIGNER"
+            echo '```'
+            echo ''
+            echo 'See docs/image-verification.md for Kyverno and Harbor examples.'
+          } > "$notes"
+          extra=()
+          if [[ "$version" == *-* ]]; then extra+=(--prerelease); fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$notes" "${extra[@]}"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$notes" --generate-notes "${extra[@]}"
+          fi

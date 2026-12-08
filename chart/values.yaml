@@ -4,10 +4,13 @@
 
 image:
   repository: ghcr.io/nikpcenicni/aerofoil
-  # Defaults to the chart's appVersion.
+  # Defaults to the chart's appVersion, a release such as "2.7.0".
   tag: ""
-  # "Always" picks up new builds of a moving tag such as "latest".
-  pullPolicy: Always
+  # Optional digest (sha256:...) from the GitHub release notes. When set, the
+  # image is pulled by digest and the tag is informational only.
+  digest: ""
+  # Set to "Always" if you follow a moving tag such as "latest".
+  pullPolicy: IfNotPresent
 
 imagePullSecrets: []
 nameOverride: ""

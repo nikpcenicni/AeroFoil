@@ -56,7 +56,9 @@ Or create the admin at startup with `admin.enabled`, `admin.username` and `admin
 
 | Value | Default | Description |
 | --- | --- | --- |
-| `image.repository` / `image.tag` | `ghcr.io/nikpcenicni/aerofoil` / appVersion | Container image |
+| `image.repository` / `image.tag` | `ghcr.io/nikpcenicni/aerofoil` / appVersion | Container image (appVersion is the matching release) |
+| `image.digest` | empty | Pin the image by digest, e.g. `sha256:…` from the release notes |
+| `image.pullPolicy` | `IfNotPresent` | Use `Always` when following `latest` |
 | `puid` / `pgid` | `1000` | User the app runs as; `0` needs `allowRoot: true` |
 | `admin.enabled` | `false` | Create or update an admin at startup |
 | `oidc.enabled` | `false` | Single sign-on; also set `issuer`, `clientId`, `clientSecret` or `existingSecret` (key `client-secret`). The redirect URI defaults to the ingress host |

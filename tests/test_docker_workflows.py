@@ -29,7 +29,8 @@ def run_script(script, root, env):
 git() { printf 'v1.2.3-4-gabcdef0\\n'; }
 docker() {
   printf '%s\\n' "$*" >> "$TEST_DOCKER_LOG"
-  if [[ "$3" == inspect ]]; then printf '%s\\n' "$TEST_MANIFEST"; fi
+  if [[ "$*" == *--format* ]]; then printf 'sha256:%s\\n' "$(printf 'c%.0s' {1..64})"
+  elif [[ "$3" == inspect ]]; then printf '%s\\n' "$TEST_MANIFEST"; fi
 }
 '''
     path = root / 'script.sh'
@@ -76,6 +77,21 @@ class DockerWorkflowTests(unittest.TestCase):
         self.assertNotIn('secrets', self.shared['on']['workflow_call'])
         for caller in ('docker-image.yml', 'docker-image-dev.yml'):
             self.assertEqual(read_workflow(caller)['permissions']['packages'], 'write')
+
+    def test_published_digest_is_signed_keylessly(self):
+        # Callers must grant id-token, or the reusable workflow cannot sign.
+        self.assertEqual(self.shared['permissions']['id-token'], 'write')
+        for caller in ('docker-image.yml', 'docker-image-dev.yml'):
+            self.assertEqual(read_workflow(caller)['permissions']['id-token'], 'write')
+        steps = self.shared['jobs']['publish']['steps']
+        names = [s['name'] for s in steps]
+        self.assertLess(names.index('Publish and verify multi-platform image'), names.index('Sign image'))
+        sign = steps[names.index('Sign image')]
+        self.assertEqual(sign['env']['DIGEST'], '${{ steps.publish.outputs.digest }}')
+        self.assertIn('cosign sign --yes --new-bundle-format=false', sign['run'])
+        self.assertIn('"$IMAGE@$DIGEST"', sign['run'])
+        self.assertEqual(self.shared['on']['workflow_call']['outputs']['digest']['value'],
+                         '${{ jobs.publish.outputs.digest }}')
 
     def test_native_runner_matrix_and_publish_gate(self):
         matrix = self.shared['jobs']['build']['strategy']['matrix']['include']
@@ -131,7 +147,8 @@ class DockerWorkflowTests(unittest.TestCase):
         self.assertIn('ghcr.io/example-owner/aerofoil:1.2.3-beta.1\n', output)
 
     def publish(self):
-        script = self.shared['jobs']['publish']['steps'][-1]['run']
+        steps = self.shared['jobs']['publish']['steps']
+        script = next(s for s in steps if s['name'] == 'Publish and verify multi-platform image')['run']
         return run_script(script, self.root, self.env)
 
     def digests(self):
@@ -154,6 +171,48 @@ class DockerWorkflowTests(unittest.TestCase):
         self.assertIn('--annotation index:org.opencontainers.image.source=https://github.com/Example-Owner/AeroFoil', log)
         for digit in ('a', 'b'):
             self.assertIn('ghcr.io/example-owner/aerofoil@sha256:' + digit * 64, log)
+        self.assertIn('digest=sha256:' + 'c' * 64 + '\n', (self.root / 'output').read_text())
+
+    def release(self, existing=False):
+        job = read_workflow('docker-image.yml')['jobs']['release']
+        self.assertEqual(job['permissions'], {'contents': 'write'})
+        self.assertEqual(job['needs'], ['metadata', 'build'])
+        stub = '''
+gh() {
+  printf '%s\\n' "$*" >> "$TEST_GH_LOG"
+  if [[ "$1 $2" == "release view" ]]; then return ''' + ('0' if existing else '1') + '''; fi
+}
+'''
+        self.env.update(TEST_GH_LOG=(self.root / 'gh-log').as_posix(), TAG='v1.2.3',
+                        DIGEST='sha256:' + 'c' * 64,
+                        IMAGE='ghcr.io/example-owner/aerofoil',
+                        IMAGE_TAGS='ghcr.io/example-owner/aerofoil:1.2.3\nghcr.io/example-owner/aerofoil:1.2\n',
+                        SIGNER='https://github.com/Example-Owner/AeroFoil/.github/workflows/'
+                               'docker-native-build.yml@refs/tags/v1.2.3')
+        result = run_script(stub + job['steps'][-1]['run'], self.root, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (self.root / 'gh-log').read_text(), (self.root / 'release-notes.md').read_text()
+
+    def test_release_notes_pin_the_signed_digest(self):
+        log, notes = self.release()
+        self.assertIn('release create v1.2.3 --verify-tag --title v1.2.3', log)
+        self.assertNotIn('--prerelease', log)
+        self.assertIn('ghcr.io/example-owner/aerofoil:1.2.3@sha256:' + 'c' * 64, notes)
+        self.assertIn('- `ghcr.io/example-owner/aerofoil:1.2`', notes)
+        self.assertIn('cosign verify ghcr.io/example-owner/aerofoil@sha256:' + 'c' * 64 + ' \\\n'
+                      '  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\\n', notes)
+        self.assertIn('--certificate-identity https://github.com/Example-Owner/AeroFoil/.github/workflows/'
+                      'docker-native-build.yml@refs/tags/v1.2.3', notes)
+
+    def test_rerun_updates_existing_release(self):
+        log, _ = self.release(existing=True)
+        self.assertIn('release edit v1.2.3 --notes-file', log)
+        self.assertNotIn('release create', log)
+
+    def test_release_rejects_missing_digest(self):
+        self.env['DIGEST'] = ''
+        job = read_workflow('docker-image.yml')['jobs']['release']
+        self.assertNotEqual(run_script(job['steps'][-1]['run'], self.root, self.env).returncode, 0)
 
     def test_missing_architecture_blocks_publication(self):
         self.digests()
