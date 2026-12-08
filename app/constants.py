@@ -180,6 +180,36 @@ DEFAULT_SETTINGS = {
         # that have no known rating (homebrew, unidentified files, or titles
         # missing from TitleDB). True = fail-closed (safest for child accounts).
         "block_unrated": True,
+    },
+    "oidc": {
+        # Optional OpenID Connect sign-in for the web UI. Shop clients keep using
+        # HTTP Basic auth with per-device app passwords.
+        "enabled": False,
+        "display_name": "SSO",
+        # Issuer URL; discovery is read from {issuer}/.well-known/openid-configuration.
+        "issuer": "",
+        "client_id": "",
+        # Prefer the AEROFOIL_OIDC_CLIENT_SECRET environment variable.
+        "client_secret": "",
+        "scopes": "openid profile email",
+        # Optional override when the external callback URL cannot be derived.
+        "redirect_uri": "",
+        "username_claim": "preferred_username",
+        # Dotted paths are supported, e.g. realm_access.roles.
+        "groups_claim": "groups",
+        # Empty list = that permission is managed manually on the Users page.
+        "admin_groups": [],
+        "shop_groups": [],
+        "backup_groups": [],
+        # Reject sign-ins that match none of the mapped groups.
+        "require_group": False,
+        "auto_provision": True,
+        # Show the username/password form on the login page.
+        "allow_local_login": True,
+        # Refuse account passwords over HTTP Basic auth; app passwords still work.
+        "disable_local_basic_auth": False,
+        # Sign out of the provider too when it supports RP-initiated logout.
+        "end_session": True,
     }
 }
 

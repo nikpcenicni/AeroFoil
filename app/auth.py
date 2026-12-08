@@ -638,6 +638,14 @@ def _auth_result(ok=False, user=None, credential=None, error='', status=401, rea
     }
 
 
+def _local_basic_auth_disabled():
+    try:
+        from app import oidc
+        return oidc.local_basic_auth_disabled()
+    except Exception:
+        return False
+
+
 def authenticate_basic_credentials(username, password, required_scope='shop'):
     """Check HTTP Basic credentials against app passwords, then local passwords.
 
@@ -673,6 +681,9 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
         if str(getattr(user, 'auth_source', 'local') or 'local') != 'local':
             return _auth_result(user=user, status=401, reason='local_disabled',
                                 error='This account signs in with single sign-on. Use an app password.')
+        if _local_basic_auth_disabled():
+            return _auth_result(user=user, status=401, reason='local_disabled',
+                                error='Account passwords are disabled for shop clients. Use an app password.')
         if not check_password_hash(user.password, password):
             return _auth_result(user=user, status=401, reason='bad_password',
                                 error=f'Incorrect password for user "{username}".')
@@ -858,7 +869,8 @@ def login():
                 reason = 'Access denied from this network during initial setup.'
                 return _render_setup_required(reason)
             return redirect(url_for('users_page'))
-        return render_template('login.html', title='Login')
+        from app import oidc
+        return render_template('login.html', title='Login', **oidc.login_page_context())
         
     # login code goes here
     username = request.form.get('user')
@@ -909,6 +921,17 @@ def login():
     if getattr(user, 'frozen', False):
         logger.warning(f'Blocked login for frozen user {username}')
         _log_login_event('login_denied_frozen', username=username, ok=False, status_code=403, window_s=30)
+        return redirect(url_for('auth.login'))
+
+    if str(getattr(user, 'auth_source', 'local') or 'local') != 'local':
+        logger.warning(f'Blocked password login for SSO user {username}')
+        _log_login_event('login_denied_sso_account', username=username, ok=False, status_code=403, window_s=30)
+        return redirect(url_for('auth.login'))
+
+    from app import oidc
+    if oidc.local_login_restricted() and not bool(getattr(user, 'admin_access', False)):
+        logger.warning(f'Blocked password login for {username}: local login is limited to admins')
+        _log_login_event('login_denied_local_disabled', username=username, ok=False, status_code=403, window_s=30)
         return redirect(url_for('auth.login'))
 
     # if the above check passes, then we know the user has the right credentials
@@ -1389,5 +1412,15 @@ def logout():
         _log_login_event('logout', username=username, ok=True, status_code=200, window_s=0)
     except Exception:
         pass
+    from flask import session
+    from app import oidc
+    via_sso = bool(session.pop(oidc.SESSION_SOURCE_KEY, False))
     logout_user()
+    if via_sso:
+        try:
+            provider_logout = oidc.end_session_redirect(oidc.external_base_url() + url_for('auth.login'))
+            if provider_logout is not None:
+                return provider_logout
+        except Exception as e:
+            logger.warning(f'SSO logout redirect failed: {e}')
     return redirect('/')
