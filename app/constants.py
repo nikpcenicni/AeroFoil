@@ -75,6 +75,11 @@ DEFAULT_SETTINGS = {
         "auth_allowed_country_codes": [],
         # Maximum app password lifetime in days. 0 = no limit.
         "app_password_max_days": 0,
+        # Reject cross-site state-changing requests from signed-in browsers.
+        "csrf_origin_check": True,
+        # Extra origins (e.g. https://aerofoil.example.com) allowed for those requests,
+        # for proxies that rewrite the Host header.
+        "csrf_trusted_origins": [],
     },
     "library": {
         "paths": ["/games"],

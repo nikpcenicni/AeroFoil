@@ -518,6 +518,11 @@ def _normalize_security_settings(raw_security):
     merged['auth_allowed_country_codes'] = _normalize_country_codes(
         merged.get('auth_allowed_country_codes')
     )
+    merged['csrf_origin_check'] = _coerce_bool(
+        merged.get('csrf_origin_check'),
+        default=defaults.get('csrf_origin_check', True),
+    )
+    merged['csrf_trusted_origins'] = _normalize_ip_entries(merged.get('csrf_trusted_origins'))
     merged['app_password_max_days'] = _coerce_int(
         merged.get('app_password_max_days'),
         default=defaults.get('app_password_max_days', 0),

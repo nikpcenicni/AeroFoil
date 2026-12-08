@@ -2512,6 +2512,9 @@ def create_app():
 
     db.init_app(app)
     migrate.init_app(app, db)
+    # Before Flask-Login so the Secure-cookie hook also covers remember-me cookies.
+    from app import web_security
+    web_security.init_app(app)
     login_manager.init_app(app)
 
     from app.oidc import oidc_blueprint
