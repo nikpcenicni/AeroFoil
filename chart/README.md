@@ -36,7 +36,7 @@ Or create the admin at startup with `admin.enabled`, `admin.username` and `admin
 
 ## What the chart sets up
 
-- **One replica, Recreate strategy.** AeroFoil uses SQLite and in-memory state, so it cannot scale out, and the old pod stops before the new one starts so ReadWriteOnce volumes can move between nodes.
+- **One replica; the old pod stops before the new one starts.** AeroFoil uses SQLite and in-memory state, so it cannot scale out. Upgrades use `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1`, which for one replica behaves like `Recreate`, so ReadWriteOnce volumes can move between nodes.
 - **Volumes** (each a PVC by default; use `existingClaim`, `hostPath`, or `enabled: false` for an emptyDir):
 
   | Value | Mount | Holds | Default claim |

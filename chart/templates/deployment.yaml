@@ -10,10 +10,16 @@ metadata:
     {{- include "aerofoil.labels" . | nindent 4 }}
 spec:
   # SQLite and in-memory state: one pod, and the old pod stops before the new
-  # one starts so ReadWriteOnce volumes can move between nodes.
+  # one starts so ReadWriteOnce volumes can move between nodes. With a single
+  # replica this behaves like Recreate, but keeps the RollingUpdate type so
+  # upgrades from chart 0.1.x work with server-side apply (the defaulted
+  # rollingUpdate fields cannot be removed there).
   replicas: 1
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "aerofoil.selectorLabels" . | nindent 6 }}

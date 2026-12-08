@@ -1,6 +1,6 @@
 # Default values for the AeroFoil chart.
 # AeroFoil keeps its database in SQLite and some state in memory, so it always
-# runs as a single replica with the Recreate strategy.
+# runs as a single replica, and upgrades stop the old pod before starting the new one.
 
 image:
   repository: luketanti/aerofoil
