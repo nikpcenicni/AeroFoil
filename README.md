@@ -112,7 +112,7 @@ This is useful if you don't want to remember the `docker run` command and want a
 
 New `AEROFOIL_*` variables are preferred. Legacy `OWNFOIL_*` names are still accepted for backward compatibility.
 
-- `PUID` / `PGID`: control the user ID/group ID inside the container (default `1000:1000`).
+- `PUID` / `PGID`: control the user ID/group ID inside the container (default `1000:1000`). `0` (root) is refused unless `AEROFOIL_ALLOW_ROOT=true` is set.
 - `USER_ADMIN_NAME` / `USER_ADMIN_PASSWORD`: create or update an admin user at startup (default: unset).
 - `USER_GUEST_NAME` / `USER_GUEST_PASSWORD`: create or update a regular user at startup (default: unset).
 - `AEROFOIL_DB_FILE`: override SQLite database file path (legacy `OWNFOIL_DB_FILE` also supported).

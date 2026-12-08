@@ -37,7 +37,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
         git \
-        sudo \
         libjpeg62-turbo \
         zlib1g \
         libffi8 \
