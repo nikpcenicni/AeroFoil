@@ -8,7 +8,7 @@
     <div class="col">
       <div class="settings-container container mt-3">
         <h2 class="pb-2">Profile</h2>
-        <p class="text-muted">Change your account password.</p>
+        <p class="text-muted">Manage your account password and device app passwords.</p>
 
         <div class="card">
           <div class="card-body">
@@ -33,6 +33,79 @@
               </div>
             </form>
             <div id="changePasswordStatus" class="alert mt-3 d-none" role="alert"></div>
+          </div>
+        </div>
+
+        <h4 class="pt-4 pb-1">App passwords</h4>
+        <p class="text-muted">Create a separate login for each CyberFoil device. You can revoke one without changing your account password.</p>
+
+        <div class="card">
+          <div class="card-body">
+            <div id="appPasswordUnavailable" class="alert alert-secondary d-none" role="alert">Your account needs shop access to create app passwords.</div>
+            <form id="appPasswordForm" class="row g-3 d-none" onsubmit="return false;">
+              <div class="col-md-5">
+                <label for="appPasswordLabelInput" class="form-label">Device label</label>
+                <input type="text" class="form-control" id="appPasswordLabelInput" maxlength="64" placeholder="Living room Switch" autocomplete="off">
+              </div>
+              <div class="col-md-3">
+                <label for="appPasswordExpirySelect" class="form-label">Expires</label>
+                <select class="form-select" id="appPasswordExpirySelect">
+                  <option value="" selected>Never</option>
+                  <option value="30">In 30 days</option>
+                  <option value="90">In 90 days</option>
+                  <option value="365">In 1 year</option>
+                </select>
+              </div>
+              <div class="col-md-4">
+                <span class="form-label d-block">Access</span>
+                <div class="form-check form-check-inline mt-2">
+                  <input class="form-check-input" type="checkbox" id="appPasswordScopeShop" value="shop" checked>
+                  <label class="form-check-label" for="appPasswordScopeShop">Shop</label>
+                </div>
+                <div class="form-check form-check-inline mt-2" id="appPasswordScopeBackupWrap">
+                  <input class="form-check-input" type="checkbox" id="appPasswordScopeBackup" value="backup">
+                  <label class="form-check-label" for="appPasswordScopeBackup">Save sync</label>
+                </div>
+              </div>
+              <div class="col-12">
+                <button type="button" class="btn btn-primary" id="createAppPasswordBtn">
+                  <i class="bi bi-plus-circle"></i> Create app password
+                </button>
+              </div>
+            </form>
+            <div id="appPasswordStatus" class="alert mt-3 d-none" role="alert"></div>
+
+            <div id="appPasswordReveal" class="alert alert-success mt-3 d-none" role="alert">
+              <div class="fw-semibold mb-2">Enter these in CyberFoil now. The password will not be shown again.</div>
+              <div class="row g-2 align-items-center">
+                <div class="col-sm-3 text-muted">Shop URL</div>
+                <div class="col-sm-9 d-flex gap-2 align-items-center"><code id="appPasswordRevealUrl"></code><button type="button" class="btn btn-sm btn-outline-secondary" data-copy-target="appPasswordRevealUrl"><i class="bi bi-clipboard"></i></button></div>
+                <div class="col-sm-3 text-muted">Username</div>
+                <div class="col-sm-9 d-flex gap-2 align-items-center"><code id="appPasswordRevealLogin"></code><button type="button" class="btn btn-sm btn-outline-secondary" data-copy-target="appPasswordRevealLogin"><i class="bi bi-clipboard"></i></button></div>
+                <div class="col-sm-3 text-muted">Password</div>
+                <div class="col-sm-9 d-flex gap-2 align-items-center"><code id="appPasswordRevealSecret" class="fs-5"></code><button type="button" class="btn btn-sm btn-outline-secondary" data-copy-target="appPasswordRevealSecret"><i class="bi bi-clipboard"></i></button></div>
+              </div>
+              <div class="small mt-2">Dashes in the password are optional, and it is not case sensitive.</div>
+              <button type="button" class="btn btn-sm btn-success mt-3" id="appPasswordRevealDone">I have saved it</button>
+            </div>
+
+            <div class="table-responsive mt-3">
+              <table class="table table-sm align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Username</th>
+                    <th>Access</th>
+                    <th>Last used</th>
+                    <th>Expires</th>
+                    <th class="text-end"></th>
+                  </tr>
+                </thead>
+                <tbody id="appPasswordTableBody">
+                  <tr><td colspan="6" class="text-muted">Loading...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -115,6 +188,226 @@
     }
 
     changePasswordBtn.addEventListener('click', changePassword);
+
+    // --- App passwords ---
+    const appPasswordForm = document.getElementById('appPasswordForm');
+    const appPasswordUnavailable = document.getElementById('appPasswordUnavailable');
+    const appPasswordLabelInput = document.getElementById('appPasswordLabelInput');
+    const appPasswordExpirySelect = document.getElementById('appPasswordExpirySelect');
+    const appPasswordScopeShop = document.getElementById('appPasswordScopeShop');
+    const appPasswordScopeBackup = document.getElementById('appPasswordScopeBackup');
+    const appPasswordScopeBackupWrap = document.getElementById('appPasswordScopeBackupWrap');
+    const createAppPasswordBtn = document.getElementById('createAppPasswordBtn');
+    const appPasswordStatus = document.getElementById('appPasswordStatus');
+    const appPasswordReveal = document.getElementById('appPasswordReveal');
+    const appPasswordTableBody = document.getElementById('appPasswordTableBody');
+    const scopeLabels = { shop: 'Shop', backup: 'Save sync' };
+
+    function showAppPasswordStatus(kind, message) {
+      appPasswordStatus.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning');
+      appPasswordStatus.classList.add(kind === 'success' ? 'alert-success' : (kind === 'warning' ? 'alert-warning' : 'alert-danger'));
+      appPasswordStatus.textContent = message;
+    }
+
+    function clearAppPasswordStatus() {
+      appPasswordStatus.classList.add('d-none');
+      appPasswordStatus.textContent = '';
+    }
+
+    function formatTs(ts) {
+      if (!ts) {
+        return '';
+      }
+      try {
+        return new Date(Number(ts) * 1000).toLocaleString();
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function cell(text, className) {
+      const td = document.createElement('td');
+      if (className) {
+        td.className = className;
+      }
+      td.textContent = text;
+      return td;
+    }
+
+    function renderAppPasswords(items) {
+      appPasswordTableBody.textContent = '';
+      const rows = Array.isArray(items) ? items : [];
+      if (!rows.length) {
+        const tr = document.createElement('tr');
+        const td = cell('No app passwords yet.', 'text-muted');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        appPasswordTableBody.appendChild(tr);
+        return;
+      }
+      rows.forEach(function (item) {
+        const tr = document.createElement('tr');
+        const status = String((item && item.status) || '');
+        if (status !== 'active') {
+          tr.classList.add('text-muted');
+        }
+        tr.appendChild(cell((item && item.label) || ''));
+        const loginTd = document.createElement('td');
+        const code = document.createElement('code');
+        code.textContent = (item && item.login_name) || '';
+        loginTd.appendChild(code);
+        tr.appendChild(loginTd);
+        const scopes = Array.isArray(item && item.scopes) ? item.scopes : [];
+        tr.appendChild(cell(scopes.map(function (s) { return scopeLabels[s] || s; }).join(', ')));
+        let lastUsed = item && item.last_used_at ? formatTs(item.last_used_at) : 'Never';
+        if (item && item.last_used_ip) {
+          lastUsed += ' (' + item.last_used_ip + ')';
+        }
+        tr.appendChild(cell(lastUsed));
+        let expires = item && item.expires_at ? formatTs(item.expires_at) : 'Never';
+        if (status === 'revoked') {
+          expires = 'Revoked';
+        } else if (status === 'expired') {
+          expires = 'Expired';
+        }
+        tr.appendChild(cell(expires));
+        const actionTd = cell('', 'text-end');
+        if (status === 'active') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-outline-danger btn-sm';
+          btn.textContent = 'Revoke';
+          btn.addEventListener('click', function () {
+            revokeAppPassword(item.id, item.label);
+          });
+          actionTd.appendChild(btn);
+        }
+        tr.appendChild(actionTd);
+        appPasswordTableBody.appendChild(tr);
+      });
+    }
+
+    async function loadAppPasswords() {
+      try {
+        const response = await fetch('/api/user/app-passwords');
+        const result = await response.json();
+        if (!result || result.success !== true) {
+          throw new Error('load failed');
+        }
+        const allowed = Array.isArray(result.allowed_scopes) ? result.allowed_scopes : [];
+        const canCreate = allowed.indexOf('shop') !== -1;
+        appPasswordForm.classList.toggle('d-none', !canCreate);
+        appPasswordUnavailable.classList.toggle('d-none', canCreate);
+        const canBackup = allowed.indexOf('backup') !== -1;
+        appPasswordScopeBackupWrap.classList.toggle('d-none', !canBackup);
+        if (!canBackup) {
+          appPasswordScopeBackup.checked = false;
+        }
+        renderAppPasswords(result.app_passwords);
+      } catch (error) {
+        appPasswordTableBody.textContent = '';
+        const tr = document.createElement('tr');
+        const td = cell('Failed to load app passwords.', 'text-muted');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        appPasswordTableBody.appendChild(tr);
+      }
+    }
+
+    async function createAppPassword() {
+      clearAppPasswordStatus();
+      const label = (appPasswordLabelInput.value || '').trim();
+      const scopes = [];
+      if (appPasswordScopeShop.checked) {
+        scopes.push('shop');
+      }
+      if (appPasswordScopeBackup.checked) {
+        scopes.push('backup');
+      }
+      if (!label) {
+        showAppPasswordStatus('warning', 'Enter a label so you can recognise this device later.');
+        return;
+      }
+      if (!scopes.length) {
+        showAppPasswordStatus('warning', 'Select at least one access option.');
+        return;
+      }
+      createAppPasswordBtn.disabled = true;
+      try {
+        const response = await fetch('/api/user/app-passwords', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            label: label,
+            scopes: scopes,
+            expires_in_days: appPasswordExpirySelect.value ? Number(appPasswordExpirySelect.value) : null,
+          }),
+        });
+        const result = await response.json();
+        if (!result || result.success !== true || !result.app_password) {
+          const errors = (result && Array.isArray(result.errors)) ? result.errors : [];
+          showAppPasswordStatus('danger', errors.length ? errors.join(' ') : 'Failed to create app password.');
+          return;
+        }
+        document.getElementById('appPasswordRevealUrl').textContent = window.location.origin;
+        document.getElementById('appPasswordRevealLogin').textContent = result.app_password.login_name || '';
+        document.getElementById('appPasswordRevealSecret').textContent = result.app_password.secret || '';
+        appPasswordReveal.classList.remove('d-none');
+        appPasswordLabelInput.value = '';
+        loadAppPasswords();
+      } catch (error) {
+        showAppPasswordStatus('danger', 'Failed to create app password.');
+      } finally {
+        createAppPasswordBtn.disabled = false;
+      }
+    }
+
+    async function revokeAppPassword(id, label) {
+      if (!window.confirm('Revoke "' + (label || 'this app password') + '"? The device will stop working immediately.')) {
+        return;
+      }
+      clearAppPasswordStatus();
+      try {
+        const response = await fetch('/api/user/app-passwords/' + encodeURIComponent(id), { method: 'DELETE' });
+        const result = await response.json();
+        if (!result || result.success !== true) {
+          const errors = (result && Array.isArray(result.errors)) ? result.errors : [];
+          showAppPasswordStatus('danger', errors.length ? errors.join(' ') : 'Failed to revoke app password.');
+          return;
+        }
+        loadAppPasswords();
+      } catch (error) {
+        showAppPasswordStatus('danger', 'Failed to revoke app password.');
+      }
+    }
+
+    document.getElementById('appPasswordRevealDone').addEventListener('click', function () {
+      appPasswordReveal.classList.add('d-none');
+      document.getElementById('appPasswordRevealSecret').textContent = '';
+    });
+
+    document.querySelectorAll('[data-copy-target]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const target = document.getElementById(btn.getAttribute('data-copy-target'));
+        const text = target ? target.textContent : '';
+        if (!text || !navigator.clipboard) {
+          return;
+        }
+        navigator.clipboard.writeText(text).then(function () {
+          btn.innerHTML = '<i class="bi bi-check2"></i>';
+          setTimeout(function () { btn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1500);
+        }).catch(function () {});
+      });
+    });
+
+    createAppPasswordBtn.addEventListener('click', createAppPassword);
+    appPasswordLabelInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        createAppPassword();
+      }
+    });
+    loadAppPasswords();
     confirmPasswordInput.addEventListener('keydown', function (event) {
       if (event.key === 'Enter') {
         event.preventDefault();

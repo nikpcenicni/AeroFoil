@@ -191,6 +191,14 @@ class User(UserMixin, db.Model):
     last_login_ip = db.Column(db.String)
     last_login_country = db.Column(db.String)
     last_login_country_code = db.Column(db.String)
+    # 'local' for password accounts, 'oidc' for accounts managed by single sign-on.
+    auth_source = db.Column(db.String(16), nullable=False, default='local', server_default='local')
+    oidc_issuer = db.Column(db.String(512))
+    oidc_subject = db.Column(db.String(255))
+
+    __table_args__ = (
+        db.UniqueConstraint('oidc_issuer', 'oidc_subject', name='uq_user_oidc_identity'),
+    )
 
     @property
     def is_admin(self):
@@ -217,6 +225,31 @@ class User(UserMixin, db.Model):
             return self.has_backup_access()
         elif access == 'cheats':
             return self.has_cheat_access()
+
+
+class AppPasswords(db.Model):
+    """Per-device credentials used by shop clients (CyberFoil/Tinfoil) over HTTP Basic auth."""
+    __tablename__ = 'app_passwords'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False, index=True)
+    label = db.Column(db.String(64), nullable=False)
+    login_name = db.Column(db.String(100), nullable=False, unique=True, index=True)
+    secret_hash = db.Column(db.String(64), nullable=False)
+    scopes = db.Column(db.String(64), nullable=False, default='shop')
+    created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+    last_used_at = db.Column(db.DateTime)
+    last_used_ip = db.Column(db.String(64))
+    expires_at = db.Column(db.DateTime)
+    revoked_at = db.Column(db.DateTime)
+
+    user = db.relationship(
+        'User',
+        backref=db.backref('app_passwords', lazy=True, cascade="all, delete-orphan", passive_deletes=True),
+    )
+
+    def scope_list(self):
+        return [part for part in str(self.scopes or '').split(',') if part]
 
 
 class TitleRequests(db.Model):
