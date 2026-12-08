@@ -2534,6 +2534,11 @@ def inject_static_asset_version():
     return {'static_asset_version': version}
 
 
+@app.context_processor
+def inject_docs_base_url():
+    return {'docs_base_url': DOCS_BASE_URL}
+
+
 @app.errorhandler(RequestEntityTooLarge)
 def handle_request_entity_too_large(_error):
     return api_error(

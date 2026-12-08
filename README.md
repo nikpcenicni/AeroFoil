@@ -40,6 +40,7 @@ The project is still in development, expect things to break or change without no
   - [TitleDB sources](#titledb-sources-and-downloads)
 - [LAN discovery](#lan-discovery)
 - [Roadmap](#roadmap)
+- [Documentation](docs/README.md)
 
 <a id="installation"></a>
 <details open>
@@ -284,79 +285,23 @@ AeroFoil requires an `admin` user to be created to enable Authentication for you
 
 ## Single sign-on (OIDC)
 
-AeroFoil can let users sign in to the web UI through an OpenID Connect provider such as Authentik, Keycloak, Pocket ID, Authelia or Zitadel. It is off by default and changes nothing until an admin enables it.
+AeroFoil can let users sign in to the web UI through an OpenID Connect provider such as Keycloak, Authentik, Pocket ID or Authelia. It is off by default. Provider groups can control admin, shop and save-sync access, and existing accounts can be linked. Shop clients such as CyberFoil keep using HTTP Basic auth, so SSO users connect consoles with [app passwords](#app-passwords).
 
-Shop clients like CyberFoil cannot open a browser to sign in, so SSO users connect consoles with [app passwords](#app-passwords).
+Quick start: create a confidential client in your provider with the callback `https://<aerofoil-host>/login/oidc/callback`, then fill in **Settings → Authentication** (or the `AEROFOIL_OIDC_*` [environment variables](#environment-variables)) and click **Test discovery**.
 
-### How it works
+Full documentation:
 
-- Users are matched by the provider's issuer and subject (`sub`). AeroFoil never links an SSO sign-in to an existing account just because the username or email matches.
-- On first sign-in AeroFoil creates the account (unless **Create accounts on first sign-in** is off). The username comes from the username claim, with `-2`, `-3` and so on added if it is taken. New accounts get shop access unless shop groups are configured.
-- Admin, shop and save-sync access can follow provider groups. Mapped permissions are updated at every sign-in; a permission with no groups configured is managed on the **Users** page. The last admin account is never demoted by a mapping.
-- SSO-only accounts cannot use the password form or account passwords over Basic auth.
-- The first admin is always created locally. SSO is offered only once an admin exists.
-
-### Setup
-
-1. In your provider, create a confidential OpenID Connect client (authorization code flow). Register the callback URL `https://<aerofoil-host>/login/oidc/callback`. The exact URL is shown under **Settings → Authentication**.
-2. In AeroFoil, open **Settings → Authentication**, enter the issuer URL, client ID and client secret, and click **Test discovery**.
-3. Optionally set the groups claim and map provider groups to admin, shop and save-sync access.
-4. Enable single sign-on and save. The login page now shows **Sign in with {name}**.
-5. Once SSO works, you can turn off **Show password login**. Local admins can still sign in at `/login?local=1` if the provider is unavailable.
-
-The same settings can be provided through environment variables (see [Environment variables](#environment-variables)) or `config/settings.yaml`:
-
-```yaml
-oidc:
-  enabled: true
-  display_name: Example SSO
-  issuer: https://auth.example.com/application/o/aerofoil
-  client_id: aerofoil
-  # Prefer AEROFOIL_OIDC_CLIENT_SECRET instead of storing the secret here.
-  client_secret: ''
-  scopes: openid profile email
-  username_claim: preferred_username
-  groups_claim: groups
-  admin_groups: [aerofoil-admins]
-  shop_groups: [aerofoil-shop]
-  backup_groups: [aerofoil-backup]
-  require_group: false
-  auto_provision: true
-  allow_local_login: true
-  disable_local_basic_auth: false
-  end_session: true
-```
-
-Behind a reverse proxy, AeroFoil builds the callback URL from `X-Forwarded-Proto` and `X-Forwarded-Host` only when the proxy is listed in `security.trusted_proxies` and `trust_proxy_headers` is enabled (see [Reverse proxy](#reverse-proxy-real-client-ip-activity-page)). Otherwise set **Redirect URI override** to the exact public callback URL.
-
-### Provider notes
-
-- **Authentik:** create an *OAuth2/OpenID Provider* and an *Application* (for example slug `aerofoil`). The issuer is `https://<authentik-host>/application/o/<slug>/`. The default `profile` scope includes a `groups` claim with group names.
-- **Keycloak:** create a client in your realm with *Client authentication* on and add the callback as a valid redirect URI. The issuer is `https://<keycloak-host>/realms/<realm>`. For groups, add a *Group Membership* mapper (claim name `groups`, *Full group path* off) to the client's dedicated scope, or use realm roles with the groups claim `realm_access.roles`.
-- **Pocket ID:** create an OIDC client with the callback URL. The issuer is your Pocket ID URL. Add `groups` to the scopes if you want to map groups.
-
-### Linking existing accounts
-
-- A signed-in local user can open **Profile → Single sign-on → Link account** and sign in at the provider. Both sign-in methods then work.
-- **Use single sign-on only** turns off the account password. It is refused for the last admin with a local password, so you always keep a recovery login.
-- Admins can link a provider subject to any user, or unlink it, from the shield button on the **Users** page. Unlinking an SSO-only account turns it back into a local account; set a new password for it afterwards.
-- The **Stale SSO** filter on the **Users** page lists SSO-linked users who have not signed in with SSO for 90 days.
+- [Authentication overview](docs/authentication/README.md)
+- [Single sign-on setup and settings reference](docs/authentication/oidc-setup.md)
+- Provider guides: [Keycloak](docs/authentication/providers/keycloak.md), [Authentik](docs/authentication/providers/authentik.md), [Pocket ID](docs/authentication/providers/pocket-id.md), [Authelia](docs/authentication/providers/authelia.md)
+- [Admin guide](docs/authentication/admin-guide.md): linking accounts, managed permissions, recovery
+- [Troubleshooting](docs/authentication/troubleshooting.md) and [security model](docs/authentication/security.md)
 
 ## App passwords
 
-App passwords are per-device logins for CyberFoil and other shop clients. They work for every account, with or without single sign-on.
+App passwords are per-device logins for CyberFoil and other shop clients. They work for every account, with or without single sign-on. Create one under **Profile → App passwords**, enter the shown username and password in CyberFoil, and revoke it from the same list when a console is lost or sold.
 
-1. Open **Profile → App passwords**, enter a device label, choose access (Shop and/or Save sync) and an optional expiry, then click **Create app password**.
-2. Enter the shown username and password in CyberFoil. The password is shown only once. Dashes are optional and it is not case sensitive.
-3. Revoke a device from the same list at any time; it stops working on its next request.
-
-Notes:
-
-- Each app password acts for its owner: the owner's age rating, cheat access and frozen state apply, and removing the owner's access disables all their app passwords.
-- Only a hash of the password is stored. The list shows when and from which IP each one was last used.
-- Admins can list and revoke any user's app passwords from the phone button on the **Users** page.
-- **Settings → Authentication → App passwords → Maximum lifetime** limits how long app passwords last. Existing ones stop working once they are older than the limit.
-- **Require app passwords for shop clients** refuses account passwords over Basic auth for everyone.
+See [App passwords](docs/authentication/app-passwords.md) for scopes, lifetime limits and admin controls.
 
 ## Content rating controls (ESRB)
 
