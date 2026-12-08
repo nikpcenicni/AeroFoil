@@ -20,6 +20,7 @@ The project is still in development, expect things to break or change without no
 
 - [Installation](#installation)
   - [Docker](#using-docker)
+  - [Kubernetes (Helm)](#kubernetes-helm)
   - [Environment variables](#environment-variables)
   - [Python](#using-python)
   - [CyberFoil setup](#cyberfoil-setup)
@@ -108,6 +109,14 @@ You can then create and start the container with the command (executed in the sa
     docker compose up -d
 
 This is useful if you don't want to remember the `docker run` command and want a persistent, reproducible container configuration.
+
+### Kubernetes (Helm)
+
+A Helm chart lives in [`chart/`](chart/README.md):
+
+    helm upgrade --install aerofoil ./chart --namespace aerofoil --create-namespace -f my-values.yaml
+
+See the [chart README](chart/README.md) for volumes, ingress, single sign-on and upgrading from chart 0.1.x.
 
 ## Environment variables
 

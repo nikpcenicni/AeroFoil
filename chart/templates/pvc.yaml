@@ -1,24 +1,27 @@
-{{ if .Values.persistence.enabled }}
-{{- $outer := . -}}
-{{- range $k, $v := .Values.persistence.volumes }}
-{{- with $outer }}
-
+{{- range $key := list "games" "config" "data" "conversionTmp" }}
+{{- $vol := index $.Values.persistence $key }}
+{{- if and $vol.enabled (not $vol.existingClaim) (not $vol.hostPath) }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ .Release.Name }}-{{ $k }}
+  name: {{ include "aerofoil.claimName" (list $ $key $vol) }}
   labels:
-    app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/managed-by: {{ .Release.Service }}
-    app.kubernetes.io/name: {{ .Release.Name }}
+    {{- include "aerofoil.labels" $ | nindent 4 }}
+  annotations:
+    # Never delete library, settings or save data with the release.
+    helm.sh/resource-policy: keep
+    {{- with $vol.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
-  storageClassName: {{ $v.storageClass }}
   accessModes:
-    - ReadWriteOnce
+    {{- toYaml $vol.accessModes | nindent 4 }}
+  {{- if $vol.storageClass }}
+  storageClassName: {{ if eq $vol.storageClass "-" }}""{{ else }}{{ $vol.storageClass | quote }}{{ end }}
+  {{- end }}
   resources:
     requests:
-      storage: {{ $v.size }}
-{{- end }}
+      storage: {{ $vol.size | quote }}
 {{- end }}
 {{- end }}

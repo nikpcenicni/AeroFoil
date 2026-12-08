@@ -1,0 +1,16 @@
+{{- /* Fail fast on settings that cannot work, instead of rendering a broken release. */ -}}
+{{- if .Values.persistence.volumes -}}
+{{- fail "persistence.volumes is from chart 0.1.x. Move its settings to persistence.games (old 'data', mounted at /games) and persistence.config, keeping the same storageClass and size so the existing claims are reused. See the chart README." -}}
+{{- end -}}
+{{- if and (hasKey .Values "replicas") (gt (int .Values.replicas) 1) -}}
+{{- fail "AeroFoil uses SQLite and in-memory state and supports only one replica; remove 'replicas' from your values." -}}
+{{- end -}}
+{{- if and .Values.admin.enabled (not .Values.admin.existingSecret) (lt (len .Values.admin.password) 8) -}}
+{{- fail "admin.enabled needs admin.password (at least 8 characters) or admin.existingSecret." -}}
+{{- end -}}
+{{- if and .Values.oidc.enabled (or (not .Values.oidc.issuer) (not .Values.oidc.clientId)) -}}
+{{- fail "oidc.enabled needs oidc.issuer and oidc.clientId." -}}
+{{- end -}}
+{{- if and (or (eq (int .Values.puid) 0) (eq (int .Values.pgid) 0)) (not .Values.allowRoot) -}}
+{{- fail "puid/pgid 0 runs AeroFoil as root; set allowRoot: true if that is intended." -}}
+{{- end -}}
