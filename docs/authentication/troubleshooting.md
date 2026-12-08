@@ -56,13 +56,25 @@ Look in the AeroFoil log for `SSO callback rejected` or `SSO callback failed`:
 | --- | --- |
 | *This account signs in with single sign-on. Use an app password.* | SSO-only account used its username and old password |
 | *Account passwords are disabled for shop clients. Use an app password.* | **Require app passwords for shop clients** is on |
-| *Incorrect password for user "…"* | Wrong app password; check for typos (dashes and case do not matter) |
+| *Invalid username or password.* | Wrong username or app password; check for typos (dashes and case do not matter in app passwords) |
 | *This app password has been revoked.* / *has expired.* | Create a new app password |
 | *This app password is not allowed to use shop.* | The app password only has Save sync access |
 | *Too many failed attempts from this client IP…* | IP lockout after repeated wrong passwords. Revoked or expired app passwords do not count toward it |
+| *Too many failed attempts for this account…* | Account lockout after repeated wrong passwords from any address. Unlock it on the Activity page (`user:<name>`) or wait |
 
 Save sync reports *Invalid save sync credentials.* for a wrong username or password and *This app password does not include save sync access.* when the scope is missing.
 
 ## Password login is hidden and nobody can sign in
 
 Open `/login?local=1` and sign in as an admin with a local password. If none exists, set `USER_ADMIN_NAME` and `USER_ADMIN_PASSWORD` and restart, or set `AEROFOIL_OIDC_ENABLED=false` and restart to turn SSO off. See [Recovery](admin-guide.md#recovery-when-the-provider-is-down).
+
+## Other messages
+
+| Message | Cause and fix |
+| --- | --- |
+| *Enter the setup token from the server log or config/setup-token.txt.* | Creating the first admin needs the one-time setup token. Find it with `docker logs aerofoil` or in `config/setup-token.txt` |
+| *Cross-site request blocked.* (or a 403 when saving settings) | The browser's `Origin` did not match the host AeroFoil saw. Usually a reverse proxy rewrites the Host header: forward it (`proxy_set_header Host $host;`) or add your public URL to `AEROFOIL_CSRF_TRUSTED_ORIGINS` |
+| *Password must be at least 8 characters.* | Choose a longer password |
+| *Username already exists.* for a name that looks new | Another user's save folder would have the same name (for example `Alice` and `alice`). Choose a different name |
+| *Save storage limit … reached.* | Delete old save backups, or raise `AEROFOIL_SAVE_SYNC_QUOTA_MB` |
+

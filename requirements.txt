@@ -8,7 +8,7 @@ waitress==3.0.2
 nsz @ git+https://github.com/luketanti/nsz.git@86cdfbe7c2d5df21b41613699026d15548fa1986
 PyYAML==6.0.3
 requests==2.34.2
-Pillow==12.3.0
+Pillow==13.0.0
 unzip_http==0.7
 watchdog==6.0.0
 Werkzeug==3.1.9

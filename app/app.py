@@ -541,9 +541,9 @@ def _resolve_motd_username():
     except Exception:
         pass
     try:
-        auth = request.authorization
-        if auth and auth.username:
-            return str(app_passwords.owner_username_for_login(auth.username) or '').strip()
+        verified = verified_basic_auth_user()
+        if verified is not None:
+            return str(getattr(verified, 'user', '') or '').strip()
     except Exception:
         pass
     return ''
@@ -593,12 +593,30 @@ def _render_motd_template(raw_motd):
     return re.sub(r"\{([a-z_][a-z0-9_]*)\}", lambda m: str(values.get(m.group(1), m.group(0))), text)
 
 
+_MOTD_API_CACHE_TTL_S = 60
+_motd_api_cache_lock = threading.Lock()
+_motd_api_cache = {'url': None, 'at': 0.0, 'values': None}
+
+
 def _resolve_motd_api_variables():
     shop_settings = app_settings.get('shop', {}) if isinstance(app_settings, dict) else {}
     custom_url = str((shop_settings or {}).get('motd_api_url') or '').strip()
-    out = {'api_text': ''}
     if not custom_url:
-        return out
+        return {'api_text': ''}
+    # Shop clients render the MOTD on every request; avoid one outbound call per request.
+    now = time.time()
+    with _motd_api_cache_lock:
+        cached = _motd_api_cache
+        if cached['url'] == custom_url and cached['values'] is not None and now - cached['at'] < _MOTD_API_CACHE_TTL_S:
+            return dict(cached['values'])
+    values = _fetch_motd_api_variables(custom_url)
+    with _motd_api_cache_lock:
+        _motd_api_cache.update({'url': custom_url, 'at': now, 'values': dict(values)})
+    return values
+
+
+def _fetch_motd_api_variables(custom_url):
+    out = {'api_text': ''}
     try:
         resp = requests.get(custom_url, timeout=3, headers={'User-Agent': 'AeroFoil-MOTD/1.0'})
         if resp.status_code >= 400:
@@ -1777,8 +1795,11 @@ def api_success(data=None, message=None):
 MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100MB for keys.txt files
 MAX_LIBRARY_UPLOAD_SIZE = 64 * 1024 * 1024 * 1024  # 64GB for game files
 MAX_SAVE_UPLOAD_SIZE = 4 * 1024 * 1024 * 1024  # 4GB for save archives
-# Leave room for multipart form overhead beyond the file payload itself.
-DEFAULT_WSGI_MAX_REQUEST_BODY_SIZE = MAX_LIBRARY_UPLOAD_SIZE + (128 * 1024 * 1024)
+# Waitress buffers a whole request body to disk before any auth check runs, so keep
+# the default small. The web uploader sends game files in chunks; raise
+# AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE only if a client must send larger single requests
+# (for example save archives over 1 GiB).
+DEFAULT_WSGI_MAX_REQUEST_BODY_SIZE = 1024 * 1024 * 1024
 ACTIVITY_API_MAX_LIMIT = _read_int_env(
     'AEROFOIL_ACTIVITY_API_MAX_LIMIT',
     _read_int_env('OWNFOIL_ACTIVITY_API_MAX_LIMIT', 10000, minimum=100, maximum=200000),
@@ -2023,14 +2044,41 @@ def _save_sync_write_metadata(path, data):
     os.replace(temp_path, path)
 
 
+MAX_SAVE_EXTRACT_BYTES = MAX_SAVE_UPLOAD_SIZE
+MAX_SAVE_ARCHIVE_ENTRIES = 20000
+
+
+def _save_sync_quota_bytes():
+    """Per-user save storage limit in bytes (0 = unlimited)."""
+    megabytes = _read_int_env('AEROFOIL_SAVE_SYNC_QUOTA_MB', 10240, minimum=0, maximum=10 * 1024 * 1024)
+    return int(megabytes) * 1024 * 1024
+
+
+def _save_sync_usage_bytes(user):
+    total = 0
+    for root, _dirs, files in os.walk(_save_sync_user_dir(user)):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
+
+
 def _save_sync_safe_extract_zip(archive_path, dest_dir):
     with zipfile.ZipFile(archive_path, 'r') as archive:
         names = archive.namelist()
         if not names:
             raise ValueError('Save archive is empty.')
+        members = archive.infolist()
+        if len(members) > MAX_SAVE_ARCHIVE_ENTRIES:
+            raise ValueError('Save archive has too many entries.')
+        if sum(int(member.file_size or 0) for member in members) > MAX_SAVE_EXTRACT_BYTES:
+            raise ValueError('Save archive is too large when extracted.')
         os.makedirs(dest_dir, exist_ok=True)
         dest_root = os.path.abspath(dest_dir)
-        for member in archive.infolist():
+        extracted = 0
+        for member in members:
             member_name = str(member.filename or '')
             if not member_name or member_name.endswith('/'):
                 continue
@@ -2041,7 +2089,15 @@ def _save_sync_safe_extract_zip(archive_path, dest_dir):
             parent_dir = os.path.dirname(target_path)
             os.makedirs(parent_dir, exist_ok=True)
             with archive.open(member, 'r') as src, open(target_path, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
+                # Count real bytes: a crafted archive can declare small sizes.
+                while True:
+                    block = src.read(1024 * 1024)
+                    if not block:
+                        break
+                    extracted += len(block)
+                    if extracted > MAX_SAVE_EXTRACT_BYTES:
+                        raise ValueError('Save archive is too large when extracted.')
+                    dst.write(block)
 
 
 def _save_sync_clear_directory(path):
@@ -2378,8 +2434,7 @@ def save_sync_access(f):
 
 @login_manager.user_loader
 def load_user(user_id):
-    # since the user_id is just the primary key of our user table, use it in the query for the user
-    return User.query.filter_by(id=user_id).first()
+    return load_user_for_session(user_id)
 
 def reload_conf():
     global app_settings
@@ -2508,9 +2563,14 @@ def create_app():
     # Lax keeps the session cookie on the top-level redirect back from an SSO provider.
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
     app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
+    # Remember-me cookies last 30 days instead of Flask-Login's default of one year.
+    app.config['REMEMBER_COOKIE_DURATION'] = timedelta(days=30)
 
     db.init_app(app)
     migrate.init_app(app, db)
+    # Before Flask-Login so the Secure-cookie hook also covers remember-me cookies.
+    from app import web_security
+    web_security.init_app(app)
     login_manager.init_app(app)
 
     from app.oidc import oidc_blueprint
@@ -2696,10 +2756,10 @@ def _get_request_user():
             return current_user.user
     except Exception:
         return None
-    auth = request.authorization
-    if auth and auth.username:
-        # App-password login names act for their owner account.
-        return app_passwords.owner_username_for_login(auth.username)
+    # Only identities whose credentials were verified in this request count.
+    verified = verified_basic_auth_user() or getattr(g, 'save_sync_user', None)
+    if verified is not None:
+        return getattr(verified, 'user', None)
     return None
 
 
@@ -3780,6 +3840,13 @@ def tinfoil_access(f):
             if hauth_success is False:
                 return tinfoil_error(error)
         
+        # A public shop needs no login, but verify credentials a client does send
+        # so per-user limits (age rating, cheat access) still apply.
+        if app_settings['shop']['public'] and auth_success is None and request.authorization is not None:
+            auth_success, auth_error, _ = basic_auth(request)
+            if not auth_success:
+                return tinfoil_error(auth_error)
+
         # Now checking auth if shop is private
         if not app_settings['shop']['public']:
             # Shop is private
@@ -3792,8 +3859,8 @@ def tinfoil_access(f):
                 # If the account is frozen, return safe empty responses so clients can display the MOTD.
                 try:
                     if is_shop_client and request.path in ('/', '/api/shop/sections', '/api/frozen/notice'):
-                        username = _get_request_user()
-                        frozen_user = User.query.filter_by(user=username).first() if username else None
+                        # Only reveal the freeze message after the password was verified.
+                        frozen_user = basic_auth_frozen_user()
                         if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
                             message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
                             if request.path == '/api/shop/sections':
@@ -3849,8 +3916,7 @@ def tinfoil_access(f):
             if current_user.is_authenticated:
                 frozen_user = current_user
             else:
-                username = _get_request_user()
-                frozen_user = User.query.filter_by(user=username).first() if username else None
+                frozen_user = verified_basic_auth_user()
             if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
                 message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
 
@@ -4111,8 +4177,7 @@ def index():
         if current_user.is_authenticated:
             frozen_user = current_user
         else:
-            username = _get_request_user()
-            frozen_user = User.query.filter_by(user=username).first() if username else None
+            frozen_user = verified_basic_auth_user()
 
         if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
             message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
@@ -4882,6 +4947,7 @@ def get_settings_api():
     settings['metadata_source_status'] = metadata_sources.get_metadata_source_status()
     from app import oidc
     settings['oidc'] = oidc.settings_payload(app_settings)
+    settings['proxy_warning'] = get_proxy_trust_warning()
     return jsonify(settings)
 
 @app.post('/api/settings/content-filter')
@@ -6131,6 +6197,150 @@ def upload_library_files():
     }), (200 if success else 400)
 
 
+# --- Chunked library uploads ------------------------------------------------
+# Large game files are sent in pieces so the WSGI request body limit can stay low.
+LIBRARY_UPLOAD_CHUNK_MAX = 64 * 1024 * 1024
+LIBRARY_UPLOAD_ALLOWED_EXTS = ('nsp', 'nsz', 'xci', 'xcz')
+_CHUNK_UPLOAD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
+_CHUNK_UPLOAD_STALE_S = 24 * 3600
+_chunk_uploads_lock = threading.Lock()
+_chunk_uploads = {}
+
+
+def _chunk_upload_dir(upload_id):
+    return os.path.join(DATA_DIR, 'tmp', 'library-chunks', upload_id)
+
+
+def _prune_chunk_uploads_unlocked(now=None):
+    now = float(now if now is not None else time.time())
+    for upload_id, state in list(_chunk_uploads.items()):
+        if now - float(state.get('updated_at') or 0) > _CHUNK_UPLOAD_STALE_S:
+            _chunk_uploads.pop(upload_id, None)
+            shutil.rmtree(_chunk_upload_dir(upload_id), ignore_errors=True)
+
+
+def _resolve_upload_library_path(library_id):
+    library_path = get_library_path(library_id) if library_id else None
+    if not library_path:
+        library_paths = get_libraries_path()
+        library_path = library_paths[0] if library_paths else None
+    return library_path
+
+
+def _form_int(name, minimum=0, maximum=None):
+    try:
+        value = int(str(request.form.get(name, '')).strip())
+    except (TypeError, ValueError):
+        return None
+    if value < minimum or (maximum is not None and value > maximum):
+        return None
+    return value
+
+
+@app.post('/api/upload/library/chunk')
+@access_required('admin')
+def upload_library_chunk():
+    upload_id = str(request.form.get('upload_id') or '').strip()
+    if not _CHUNK_UPLOAD_ID_RE.fullmatch(upload_id):
+        return api_error('Invalid upload id.', 400)
+    file_index = _form_int('file_index', 0, 9999)
+    offset = _form_int('offset', 0)
+    total_size = _form_int('total_size', 1)
+    if file_index is None or offset is None or total_size is None:
+        return api_error('Invalid chunk position.', 400)
+    filename = secure_filename(request.form.get('filename') or '')
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    if not filename:
+        return api_error('A file has an invalid or empty filename.', 400)
+    if ext not in LIBRARY_UPLOAD_ALLOWED_EXTS:
+        return api_error(f"{filename}: unsupported extension '{ext or 'none'}'.", 400)
+    is_valid_size, size_error = validate_library_file_size(total_size)
+    if not is_valid_size:
+        return api_error(f'{filename}: {size_error}', 400)
+    chunk = request.files.get('chunk')
+    if chunk is None:
+        return api_error('Missing chunk data.', 400)
+
+    with _chunk_uploads_lock:
+        _prune_chunk_uploads_unlocked()
+        state = _chunk_uploads.get(upload_id)
+        if state is None:
+            library_path = _resolve_upload_library_path(request.form.get('library_id'))
+            if not library_path:
+                return api_error('No library path configured.', 400)
+            state = {'library_path': library_path, 'saved_paths': [], 'files': {}, 'updated_at': time.time()}
+            _chunk_uploads[upload_id] = state
+        state['updated_at'] = time.time()
+        file_state = state['files'].setdefault(file_index, {'filename': filename, 'total_size': total_size, 'done': False})
+        if file_state['filename'] != filename or file_state['total_size'] != total_size:
+            return api_error('Chunk does not match the file being uploaded.', 409)
+        if file_state['done']:
+            return jsonify({'success': True, 'received': total_size, 'complete': True})
+        library_path = state['library_path']
+
+        part_dir = _chunk_upload_dir(upload_id)
+        os.makedirs(part_dir, exist_ok=True)
+        part_path = os.path.join(part_dir, f'{file_index}.part')
+        current_size = os.path.getsize(part_path) if os.path.exists(part_path) else 0
+        if offset != current_size:
+            return jsonify({'success': False, 'message': 'Unexpected chunk offset.', 'expected_offset': current_size}), 409
+
+        remaining = total_size - current_size
+        written = 0
+        with open(part_path, 'ab') as handle:
+            while True:
+                block = chunk.stream.read(1024 * 1024)
+                if not block:
+                    break
+                written += len(block)
+                if written > LIBRARY_UPLOAD_CHUNK_MAX or written > remaining:
+                    handle.truncate(current_size)
+                    return api_error('Chunk is larger than allowed.', 413)
+                handle.write(block)
+        received = current_size + written
+        complete = received == total_size
+        if complete:
+            try:
+                os.makedirs(library_path, exist_ok=True)
+                dest_path = _ensure_unique_path(os.path.join(library_path, filename))
+                shutil.move(part_path, dest_path)
+            except Exception as e:
+                logger.error('Failed to store uploaded file %s in %s: %s', filename, library_path, e)
+                return api_error(f'{filename}: could not be saved to the library.', 500)
+            file_state['done'] = True
+            state['saved_paths'].append(dest_path)
+            _set_upload_job_stage(upload_id, 'saving', f'Saved {filename}.',
+                                  extra={'uploaded': len(state['saved_paths'])})
+    return jsonify({'success': True, 'received': received, 'complete': complete})
+
+
+@app.post('/api/upload/library/finish')
+@access_required('admin')
+def upload_library_finish():
+    data = request.get_json(silent=True) or {}
+    upload_id = str(data.get('upload_id') or '').strip()
+    if not _CHUNK_UPLOAD_ID_RE.fullmatch(upload_id):
+        return api_error('Invalid upload id.', 400)
+    with _chunk_uploads_lock:
+        state = _chunk_uploads.pop(upload_id, None)
+    shutil.rmtree(_chunk_upload_dir(upload_id), ignore_errors=True)
+    saved_paths = list((state or {}).get('saved_paths') or [])
+    uploaded = len(saved_paths)
+    if uploaded:
+        _set_upload_job_stage(upload_id, 'scanning', 'Scanning library for uploaded files...', extra={'uploaded': uploaded})
+        scan_library_path(state['library_path'])
+        _set_upload_job_stage(upload_id, 'queueing', 'Queueing uploaded files for organization...', extra={'uploaded': uploaded})
+        enqueue_organize_paths(saved_paths)
+        _set_upload_job_stage(upload_id, 'refreshing', 'Refreshing library metadata...', extra={'uploaded': uploaded})
+        post_library_change()
+        message = f'Uploaded {uploaded} file(s).'
+        _set_upload_job_stage(upload_id, 'completed', message, status='success', extra={'uploaded': uploaded})
+    else:
+        message = 'No files were uploaded.'
+        _set_upload_job_stage(upload_id, 'failed', message, status='failed', extra={'uploaded': 0})
+    return jsonify({'success': uploaded > 0, 'message': message, 'uploaded': uploaded, 'upload_id': upload_id}), (200 if uploaded else 400)
+
+
 @app.get('/api/upload/library/status/<upload_id>')
 @access_required('admin')
 def upload_library_status(upload_id):
@@ -6330,6 +6540,10 @@ def upload_save_api(title_id):
     if file_size > MAX_SAVE_UPLOAD_SIZE:
         limit_gb = MAX_SAVE_UPLOAD_SIZE // (1024 * 1024 * 1024)
         return api_error(f'Save archive exceeds maximum limit of {limit_gb}GB.', 400)
+    quota = _save_sync_quota_bytes()
+    if quota and _save_sync_usage_bytes(user) + file_size > quota:
+        quota_gb = quota / (1024 * 1024 * 1024)
+        return api_error(f'Save storage limit of {quota_gb:g} GB reached. Delete old backups and try again.', 413)
 
     note = _save_sync_resolve_note()
     save_id = _save_sync_generate_save_id(note)

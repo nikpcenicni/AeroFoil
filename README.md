@@ -36,6 +36,7 @@ The project is still in development, expect things to break or change without no
   - [Titles configuration](#titles-configuration)
   - [Remote customization](#remote-customization)
 - [Deployment notes](#deployment-notes)
+  - [Exposing AeroFoil to the internet](docs/internet-exposure.md)
   - [Reverse proxy](#reverse-proxy-real-client-ip-activity-page)
   - [TitleDB sources](#titledb-sources-and-downloads)
 - [LAN discovery](#lan-discovery)
@@ -112,11 +113,16 @@ This is useful if you don't want to remember the `docker run` command and want a
 
 New `AEROFOIL_*` variables are preferred. Legacy `OWNFOIL_*` names are still accepted for backward compatibility.
 
-- `PUID` / `PGID`: control the user ID/group ID inside the container (default `1000:1000`).
+- `PUID` / `PGID`: control the user ID/group ID inside the container (default `1000:1000`). `0` (root) is refused unless `AEROFOIL_ALLOW_ROOT=true` is set.
 - `USER_ADMIN_NAME` / `USER_ADMIN_PASSWORD`: create or update an admin user at startup (default: unset).
 - `USER_GUEST_NAME` / `USER_GUEST_PASSWORD`: create or update a regular user at startup (default: unset).
 - `AEROFOIL_DB_FILE`: override SQLite database file path (legacy `OWNFOIL_DB_FILE` also supported).
 - `AEROFOIL_VERSION`: override app version label (legacy `OWNFOIL_VERSION` and `APP_VERSION` also supported).
+- `AEROFOIL_ALLOW_ROOT`: allow `PUID`/`PGID` `0` in the container (`true`/`false`, default: `false`).
+- `AEROFOIL_HSTS_MAX_AGE`: send `Strict-Transport-Security` with this max-age (seconds) on HTTPS responses (default: `0`, off).
+- `AEROFOIL_SECURE_COOKIES`: always mark session cookies `Secure` (`true`/`false`, default: `false`; cookies are marked `Secure` automatically on HTTPS requests).
+- `AEROFOIL_CSRF_TRUSTED_ORIGINS`: comma-separated extra origins allowed to send state-changing requests, for proxies that rewrite the Host header (default: empty).
+- `AEROFOIL_CSRF_ORIGIN_CHECK`: set to `false` to turn off the same-origin check for state-changing requests (default: `true`).
 - `AEROFOIL_SECRET_KEY`: Flask secret key used for sessions/cookies. Recommended to set a long random value in production (default: auto-generated at startup).
 - `AEROFOIL_TRUST_PROXY_HEADERS`: enable trusting `X-Forwarded-For` when the proxy is in the trusted list (`true`/`false`, default: `false`).
 - `AEROFOIL_TRUSTED_PROXIES`: comma-separated proxy IPs/CIDRs (default: empty), for example `172.16.0.0/12,192.168.0.0/16`.
@@ -141,7 +147,8 @@ New `AEROFOIL_*` variables are preferred. Legacy `OWNFOIL_*` names are still acc
 - `AEROFOIL_WSGI_CONNECTION_LIMIT`: max concurrent Waitress channels (default: `1000`).
 - `AEROFOIL_WSGI_CHANNEL_TIMEOUT_S`: idle channel timeout in seconds (default: `120`).
 - `AEROFOIL_WSGI_CLEANUP_INTERVAL_S`: Waitress cleanup interval in seconds (default: `30`).
-- `AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE`: max HTTP request body size in bytes for Waitress (default: `68853694464`, about `64.125 GB`).
+- `AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE`: max HTTP request body size in bytes for Waitress (default: `1073741824`, 1 GiB). Waitress stores a whole request body on disk before AeroFoil checks authentication, so keep this low on internet-facing servers. The web uploader sends game files in chunks and is not limited by it; raise it only if a client must send larger single requests, such as save archives over 1 GiB.
+- `AEROFOIL_SAVE_SYNC_QUOTA_MB`: per-user limit for save backup storage in MiB (default: `10240`, 10 GiB; `0` = no limit). Uploads that would exceed it are refused.
 - `AEROFOIL_UPLOAD_TMP_DIR`: directory for temporary multipart upload files during request parsing (default: `<data>/tmp/uploads`; ensure enough free disk space for very large uploads).
 - `AEROFOIL_USE_FLASK_DEV`: set to `true`/`1` to force Flask dev server instead of Waitress.
 - `AEROFOIL_STATIC_MAX_AGE_S`: static asset cache max-age in seconds (legacy `OWNFOIL_STATIC_MAX_AGE_S` also supported; default `3600`).
@@ -282,6 +289,8 @@ Once AeroFoil is running you can access the Remote Web UI by navigating to the `
 ## User administration
 
 AeroFoil requires an `admin` user to be created to enable Authentication for your Remote. Go to the `Settings` to create a first user that will have admin rights. Then you can add more users to your remote the same way.
+
+Creating the first admin from the web UI needs a one-time setup token, printed in the server log at startup (`docker logs aerofoil`) and saved in `config/setup-token.txt`. Admins created with `USER_ADMIN_NAME` / `USER_ADMIN_PASSWORD` do not need it. Before exposing AeroFoil outside your network, see [Exposing AeroFoil to the internet](docs/internet-exposure.md).
 
 ## Single sign-on (OIDC)
 

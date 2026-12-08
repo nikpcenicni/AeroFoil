@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, redirect, url_for, request, jsonify
+from flask import Blueprint, render_template, redirect, url_for, request, jsonify, g, has_request_context
 from flask_login import login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
@@ -6,8 +6,11 @@ from app.db import *
 from flask_login import LoginManager
 from app.settings import load_settings, set_security_settings
 from app.utils import lookup_geoip
+from werkzeug.utils import secure_filename
 from app import app_passwords
 import hashlib
+import hmac
+import secrets
 import datetime
 from types import SimpleNamespace
 
@@ -29,6 +32,91 @@ _AUTH_FAILURE_BURST_WINDOW_S = 1.5
 _admin_exists_cache_lock = threading.Lock()
 _admin_exists_cache = {'value': None, 'ts': 0.0}
 _ADMIN_EXISTS_CACHE_TTL_S = 30
+
+
+MIN_PASSWORD_LENGTH = 8
+
+
+def save_dir_key(username):
+    """Key of a user's save-sync folder; compared case-insensitively for case-insensitive disks."""
+    return secure_filename(str(username or '')).lower()
+
+
+def username_conflicts(username, exclude_user_id=None):
+    """True when the name, or the save folder it maps to, is already used by someone else."""
+    name = str(username or '').strip()
+    if not name:
+        return False
+    if app_passwords.is_app_password_login_name(name):
+        return True
+    key = save_dir_key(name)
+    for other in User.query.with_entities(User.id, User.user).all():
+        if exclude_user_id is not None and int(other.id) == int(exclude_user_id):
+            continue
+        if other.user == name or (key and save_dir_key(other.user) == key):
+            return True
+    return False
+
+
+def _log_save_dir_collisions():
+    seen = {}
+    for user in User.query.with_entities(User.id, User.user).all():
+        key = save_dir_key(user.user)
+        if key:
+            seen.setdefault(key, []).append(user.user)
+    for key, names in seen.items():
+        if len(names) > 1:
+            logger.warning('Users %s share the save backup folder "%s"; rename all but one of them.',
+                           ', '.join(names), key)
+
+
+def password_policy_errors(password):
+    if not password or len(str(password)) < MIN_PASSWORD_LENGTH:
+        return [f'Password must be at least {MIN_PASSWORD_LENGTH} characters.']
+    return []
+
+
+def load_user_for_session(session_id):
+    """Resolve a Flask-Login id of the form "<id>" or "<id>:<session_version>".
+
+    A stale version means the session predates a credential change and is rejected.
+    """
+    raw_id, _, raw_version = str(session_id or '').partition(':')
+    try:
+        uid = int(raw_id)
+        version = int(raw_version or 0)
+    except (TypeError, ValueError):
+        return None
+    user = User.query.filter_by(id=uid).first()
+    if user is None or int(getattr(user, 'session_version', 0) or 0) != version:
+        return None
+    return user
+
+
+def bump_session_version(user):
+    """Invalidate every existing session and remember-me cookie for this user."""
+    user.session_version = int(getattr(user, 'session_version', 0) or 0) + 1
+
+
+def refresh_own_session(user):
+    """Keep the caller signed in after bumping their own session version."""
+    try:
+        if current_user.is_authenticated and int(current_user.id) == int(user.id):
+            login_user(user)
+    except Exception:
+        pass
+
+
+def safe_next_url(value):
+    """Only allow same-origin relative paths as post-login targets."""
+    from urllib.parse import urlparse
+    text = str(value or '').strip()
+    if not text.startswith('/') or text.startswith('//') or '\\' in text:
+        return '/'
+    parsed = urlparse(text)
+    if parsed.scheme or parsed.netloc:
+        return '/'
+    return text
 
 
 def _invalidate_admin_exists_cache():
@@ -141,7 +229,62 @@ def _is_permanently_blocked_ip(client_ip, config):
     return False
 
 
+ACCOUNT_LOCKOUT_PREFIX = 'user:'
+
+
+def _lockout_key(value):
+    """Key for temporary lockouts: IPv6 clients are grouped by /64, accounts by name."""
+    text = str(value or '').strip()
+    if not text or text.startswith(ACCOUNT_LOCKOUT_PREFIX):
+        return text
+    try:
+        import ipaddress
+        ip = ipaddress.ip_address(text.strip('[]'))
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                return str(ip.ipv4_mapped)
+            return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+        return str(ip)
+    except ValueError:
+        return text
+
+
+def _account_key(username):
+    name = str(username or '').strip().lower()[:100]
+    return f'{ACCOUNT_LOCKOUT_PREFIX}{name}' if name else ''
+
+
+def _account_lockout_config(config):
+    """Accounts lock after more failures than one IP, so a few typos never lock a user out."""
+    out = dict(config or {})
+    out['threshold'] = max(int(out.get('threshold') or 5) * 3, 10)
+    return out
+
+
+def _account_lockout_remaining_s(username):
+    key = _account_key(username)
+    return _temporary_lockout_remaining_s(key) if key else 0
+
+
+def _record_failure_for(client_ip, username, config):
+    """Count a failed sign-in against the client IP and the account name."""
+    ip_triggered, _ = _record_auth_failure(client_ip, config)
+    account = _account_key(username)
+    account_triggered = False
+    if account:
+        account_triggered, _ = _record_auth_failure(account, _account_lockout_config(config))
+    return ip_triggered or account_triggered
+
+
+def _clear_failures_for(client_ip, username):
+    _clear_auth_failures(client_ip)
+    account = _account_key(username)
+    if account:
+        _clear_auth_failures(account)
+
+
 def _temporary_lockout_remaining_s(client_ip):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return 0
     now = time.time()
@@ -163,6 +306,7 @@ def _is_ip_blocked(client_ip, config):
 
 
 def _record_auth_failure(client_ip, config):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return False, 0
     if not bool(config.get('lockout_enabled')):
@@ -212,6 +356,7 @@ def _record_auth_failure(client_ip, config):
 
 
 def _clear_auth_failures(client_ip):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return
     with _auth_ip_state_lock:
@@ -494,8 +639,50 @@ def _peer_is_trusted_proxy(settings: dict) -> bool:
         return False
 
 
+_FORWARDING_HEADERS = ('X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'CF-Connecting-IP',
+                       'True-Client-IP', 'X-Forwarded-Host', 'X-Forwarded-Proto')
+_proxy_warning_lock = threading.Lock()
+_proxy_warning = {}
+
+
+def _note_untrusted_forwarding(settings):
+    """Remember forwarding headers from a peer that is not a trusted proxy.
+
+    Behind an unconfigured proxy every client looks like the proxy, which breaks
+    per-client lockouts and country rules, so admins are warned in Settings.
+    """
+    try:
+        header = next((name for name in _FORWARDING_HEADERS if request.headers.get(name)), None)
+        if not header:
+            return
+        if _trust_proxy_headers(settings) and _peer_is_trusted_proxy(settings):
+            return
+        peer = _peer_ip()
+        with _proxy_warning_lock:
+            first = not _proxy_warning
+            _proxy_warning.update({
+                'peer': peer,
+                'header': header,
+                'last_seen': int(time.time()),
+                'trust_proxy_headers': _trust_proxy_headers(settings),
+            })
+        if first:
+            logger.warning(
+                'Ignoring %s from %s because it is not a trusted proxy. If AeroFoil runs behind this proxy, '
+                'add it to security.trusted_proxies and enable trust_proxy_headers.', header, peer,
+            )
+    except Exception:
+        pass
+
+
+def get_proxy_trust_warning():
+    with _proxy_warning_lock:
+        return dict(_proxy_warning) if _proxy_warning else None
+
+
 def _effective_client_ip(settings: dict) -> str:
     """Return client IP, trusting proxy headers only from configured proxies."""
+    _note_untrusted_forwarding(settings)
     peer = _peer_ip()
     xff = (request.headers.get('X-Forwarded-For') or '').strip()
     if xff and _trust_proxy_headers(settings) and _peer_is_trusted_proxy(settings):
@@ -533,9 +720,14 @@ def _bootstrap_request_allowed(settings: dict) -> bool:
     """
     peer = _peer_ip()
     xff = (request.headers.get('X-Forwarded-For') or '').strip()
+    forwarded = any(
+        (request.headers.get(name) or '').strip()
+        for name in ('X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'CF-Connecting-IP',
+                     'True-Client-IP', 'X-Forwarded-Host')
+    )
 
-    if xff:
-        # Don't trust XFF unless explicitly configured and peer is trusted.
+    if forwarded:
+        # Don't trust forwarding headers unless explicitly configured and the peer is trusted.
         if not _trust_proxy_headers(settings) or not _peer_is_trusted_proxy(settings):
             return False
         client = _effective_client_ip(settings)
@@ -628,6 +820,35 @@ def roles_required(roles: list, require_all=False):
 
     return _roles_required
 
+# One message for unknown users and wrong passwords so shop clients cannot enumerate accounts.
+GENERIC_CREDENTIALS_ERROR = 'Invalid username or password.'
+
+
+def _remember_basic_auth_result(result):
+    try:
+        if has_request_context():
+            g._basic_auth_result = result
+    except Exception:
+        pass
+    return result
+
+
+def verified_basic_auth_user():
+    """The account whose Basic credentials were verified in this request, or None."""
+    result = g.get('_basic_auth_result') if has_request_context() else None
+    if result and result.get('ok'):
+        return result.get('user')
+    return None
+
+
+def basic_auth_frozen_user():
+    """The account whose password was correct but which is frozen, or None."""
+    result = g.get('_basic_auth_result') if has_request_context() else None
+    if result and result.get('reason') == 'frozen':
+        return result.get('user')
+    return None
+
+
 def _auth_result(ok=False, user=None, credential=None, error='', status=401, reason=''):
     return {
         'ok': bool(ok),
@@ -663,7 +884,7 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
         owner = credential.user
         if not app_passwords.verify_secret(credential, password):
             return _auth_result(credential=credential, user=owner, status=401, reason='bad_password',
-                                error=f'Incorrect password for user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
         if credential.revoked_at is not None:
             return _auth_result(credential=credential, user=owner, status=401, reason='revoked',
                                 error='This app password has been revoked.')
@@ -672,14 +893,14 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
                                 error='This app password has expired.')
         if owner is None:
             return _auth_result(credential=credential, status=401, reason='unknown_user',
-                                error=f'Unknown user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
         user = owner
     else:
         user = User.query.filter_by(user=username).first()
         if user is None:
             # Constant-ish time for unknown names; the result is ignored.
             app_passwords.verify_secret(None, password)
-            return _auth_result(status=401, reason='unknown_user', error=f'Unknown user "{username}".')
+            return _auth_result(status=401, reason='unknown_user', error=GENERIC_CREDENTIALS_ERROR)
         if str(getattr(user, 'auth_source', 'local') or 'local') != 'local':
             return _auth_result(user=user, status=401, reason='local_disabled',
                                 error='This account signs in with single sign-on. Use an app password.')
@@ -688,7 +909,7 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
                                 error='Account passwords are disabled for shop clients. Use an app password.')
         if not check_password_hash(user.password, password):
             return _auth_result(user=user, status=401, reason='bad_password',
-                                error=f'Incorrect password for user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
 
     if getattr(user, 'frozen', False):
         message = (getattr(user, 'frozen_message', None) or '').strip()
@@ -737,6 +958,11 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
 
     username = auth.username
     password = auth.password
+    account_remaining_s = _account_lockout_remaining_s(username)
+    if account_remaining_s > 0:
+        _log_login_event(f'{event_prefix}_blocked_account', username=username, ok=False, status_code=429, window_s=15)
+        return _auth_result(status=429, reason='blocked',
+                            error=f'Too many failed attempts for this account. Try again in {int(account_remaining_s)}s.')
     result = authenticate_basic_credentials(username, password, required_scope=required_scope)
     credential = result['credential']
     owner = result['user']
@@ -744,7 +970,7 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
     suffix = '_app_password' if credential is not None else ''
 
     if result['ok']:
-        _clear_auth_failures(client_ip)
+        _clear_failures_for(client_ip, username)
         if credential is not None:
             app_passwords.record_use(credential, remote_addr=client_ip)
         # Basic auth may be sent on every request; dedupe to avoid log spam.
@@ -760,14 +986,16 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
     _log_login_event(f'{event_prefix}_failed_{reason}{suffix}', username=log_name, ok=False,
                      status_code=result['status'], window_s=30)
     if reason in _LOCKOUT_COUNTED_REASONS and _should_count_failure(client_ip, username=username, password=password):
-        lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+        lockout_triggered = _record_failure_for(client_ip, username, auth_config)
         if lockout_triggered:
             _log_login_event(f'{event_prefix}_lockout_activated', username=log_name, ok=False, status_code=429, window_s=10)
     return result
 
 
 def basic_auth(request):
-    result = authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth')
+    result = _remember_basic_auth_result(
+        authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth')
+    )
     return result['ok'], ('' if result['ok'] else result['error']), result['is_admin']
 
 auth_blueprint = Blueprint('auth', __name__)
@@ -807,10 +1035,12 @@ def create_or_update_user(username, password, admin_access=False, shop_access=Fa
         if getattr(user, 'frozen', False) and admin_access:
             user.frozen = False
             user.frozen_message = None
-        user.password = generate_password_hash(password, method='scrypt')
+        if not check_password_hash(user.password, password):
+            user.password = generate_password_hash(password, method='scrypt')
+            bump_session_version(user)
     else:
-        if app_passwords.is_app_password_login_name(username):
-            logger.error(f'Error creating user {username}, name is used by an app password')
+        if username_conflicts(username):
+            logger.error(f'Error creating user {username}, the name or its save folder is already in use')
             return
         logger.info(f'Creating new user {username}')
         new_user = User(user=username, password=generate_password_hash(password, method='scrypt'), admin_access=admin_access, shop_access=shop_access, backup_access=backup_access, cheat_access=cheat_access, max_rating=max_rating)
@@ -824,6 +1054,8 @@ def init_user_from_environment(environment_name, admin=False):
     """
     username = os.getenv(environment_name + '_NAME')
     password = os.getenv(environment_name + '_PASSWORD')
+    if username and password and password_policy_errors(password):
+        logger.warning(f'{environment_name}_PASSWORD is shorter than {MIN_PASSWORD_LENGTH} characters; use a longer password.')
     if username and password:
         if admin:
             logger.info('Initializing an admin user from environment variable...')
@@ -853,13 +1085,63 @@ def init_users(app):
             init_user_from_environment(environment_name="USER_ADMIN", admin=True)
         if os.environ.get('USER_GUEST_NAME') is not None:
             init_user_from_environment(environment_name="USER_GUEST", admin=False)
+        if not admin_account_created():
+            get_setup_token()
+        else:
+            clear_setup_token()
+        _log_save_dir_collisions()
+
+
+# --- First-admin setup token --------------------------------------------------
+# While no admin exists, creating the first admin requires a one-time token that
+# is printed in the server log and written to config/setup-token.txt. This stops
+# anyone who can reach a fresh install from claiming it, including behind a proxy
+# that hides the client's address.
+_setup_token_lock = threading.Lock()
+_setup_token = {'value': None}
+
+
+def _setup_token_path():
+    return os.path.join(CONFIG_DIR, 'setup-token.txt')
+
+
+def get_setup_token():
+    with _setup_token_lock:
+        if _setup_token['value']:
+            return _setup_token['value']
+        token = secrets.token_urlsafe(18)
+        _setup_token['value'] = token
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            path = _setup_token_path()
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(token + '\n')
+        except OSError as e:
+            logger.warning(f'Could not write the setup token file: {e}')
+        logger.warning('No admin account exists. Setup token for creating the first admin: %s', token)
+        return token
+
+
+def clear_setup_token():
+    with _setup_token_lock:
+        _setup_token['value'] = None
+        try:
+            os.remove(_setup_token_path())
+        except OSError:
+            pass
+
+
+def setup_token_valid(candidate):
+    expected = get_setup_token()
+    return bool(candidate) and hmac.compare_digest(str(candidate).strip(), expected)
 
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-        next_url = request.args.get('next', '')
+        next_url = safe_next_url(request.args.get('next', ''))
         if current_user.is_authenticated:
-            return redirect(next_url if len(next_url) else '/')
+            return redirect(next_url)
         if not admin_account_created():
             app_settings = {}
             try:
@@ -878,7 +1160,7 @@ def login():
     username = request.form.get('user')
     password = request.form.get('password')
     remember = bool(request.form.get('remember'))
-    next_url = request.form.get('next', '')
+    next_url = safe_next_url(request.form.get('next', ''))
     settings = {}
     try:
         settings = load_settings()
@@ -897,6 +1179,11 @@ def login():
             _log_login_event('login_blocked_temporary_ip', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login'))
 
+    if _account_lockout_remaining_s(username) > 0:
+        logger.warning(f'Blocked web login for temporarily locked account {username}')
+        _log_login_event('login_blocked_account', username=username, ok=False, status_code=429, window_s=10)
+        return redirect(url_for('auth.login'))
+
     user = User.query.filter_by(user=username).first()
 
     # check if the user actually exists
@@ -905,7 +1192,7 @@ def login():
         logger.warning(f'Incorrect login for user {username}')
         _log_login_event('login_failed_unknown_user', username=username, ok=False, status_code=401, window_s=15)
         if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+            lockout_triggered = _record_failure_for(client_ip, username, auth_config)
             if lockout_triggered:
                 _log_login_event('login_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login')) # if the user doesn't exist or password is wrong, reload the page
@@ -915,7 +1202,7 @@ def login():
         logger.warning(f'Incorrect login for user {username}')
         _log_login_event('login_failed_bad_password', username=username, ok=False, status_code=401, window_s=15)
         if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+            lockout_triggered = _record_failure_for(client_ip, username, auth_config)
             if lockout_triggered:
                 _log_login_event('login_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login'))
@@ -938,11 +1225,11 @@ def login():
 
     # if the above check passes, then we know the user has the right credentials
     logger.info(f'Sucessfull login for user {username}')
-    _clear_auth_failures(client_ip)
+    _clear_failures_for(client_ip, username)
     login_user(user, remember=remember)
     _log_login_event('login_success', username=username, ok=True, status_code=200, window_s=0)
 
-    return redirect(next_url if len(next_url) else '/')
+    return redirect(next_url)
 
 @auth_blueprint.route('/profile')
 @login_required
@@ -1138,6 +1425,8 @@ def freeze_user():
     else:
         user.frozen = bool(frozen)
         user.frozen_message = message if user.frozen else None
+        if user.frozen:
+            bump_session_version(user)
         db.session.commit()
         logger.info(f"Updated frozen state for user {user.id} ({user.user}): {user.frozen}")
 
@@ -1200,9 +1489,11 @@ def update_user():
     if not user:
         errors.append('User not found.')
 
+    if password:
+        errors.extend(password_policy_errors(password))
+
     if user and username != user.user:
-        existing_user = User.query.filter_by(user=username).first()
-        if existing_user or app_passwords.is_app_password_login_name(username):
+        if username_conflicts(username, exclude_user_id=user.id):
             errors.append('Username already exists.')
 
     if user and user.admin_access and admin_access is False:
@@ -1228,7 +1519,9 @@ def update_user():
             user.frozen_message = None
         if password:
             user.password = generate_password_hash(password, method='scrypt')
+            bump_session_version(user)
         db.session.commit()
+        refresh_own_session(user)
         _invalidate_admin_exists_cache()
         logger.info(f'Successfully updated user {user.id} ({username}).')
 
@@ -1267,12 +1560,16 @@ def reset_user_password():
             errors.append('Current password is required.')
         elif user and not check_password_hash(user.password, current_password):
             errors.append('Current password is incorrect.')
+    if password:
+        errors.extend(password_policy_errors(password))
 
     if errors:
         success = False
     else:
         user.password = generate_password_hash(password, method='scrypt')
+        bump_session_version(user)
         db.session.commit()
+        refresh_own_session(user)
         if requester_is_admin and int(getattr(user, 'id', 0) or 0) != int(requester_id or 0):
             logger.info(f'Successfully reset password for user {user.id} ({user.user}).')
         else:
@@ -1294,6 +1591,13 @@ def signup_post():
     password = data['password']
     admin_access = data['admin_access']
     max_rating = normalize_max_rating(data.get('max_rating'))
+    policy_errors = password_policy_errors(password)
+    if policy_errors:
+        return jsonify({'success': False, 'status_code': 400, 'errors': policy_errors}), 400
+    if not admin_account_created() and not setup_token_valid(data.get('setup_token')):
+        logger.warning('Rejected first-admin signup without a valid setup token.')
+        return jsonify({'success': False, 'status_code': 403, 'errors': [
+            'Enter the setup token from the server log or config/setup-token.txt.']}), 403
     if admin_access:
         shop_access = True
         backup_access = True
@@ -1305,9 +1609,9 @@ def signup_post():
 
     user = User.query.filter_by(user=username).first() # if this returns a user, then the user already exists in database
 
-    if user is None and app_passwords.is_app_password_login_name(username):
-        logger.error(f'Error creating user {username}, name is used by an app password')
-        return jsonify({'success': False, 'status_code': 400, 'errors': ['Username already exists.']})
+    if user is None and username_conflicts(username):
+        logger.error(f'Error creating user {username}, the name or its save folder is already in use')
+        return jsonify({'success': False, 'status_code': 400, 'errors': ['Username already exists.']}), 400
 
     if user: # if a user is found, we want to redirect back to signup page so user can try again
         logger.error(f'Error creating user {username}, user already exists')
@@ -1335,6 +1639,7 @@ def signup_post():
 
     if not existing_admin and admin_access:
         logger.debug('First admin account created')
+        clear_setup_token()
         try:
             set_security_settings({'setup_complete': True})
         except Exception:

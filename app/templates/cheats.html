@@ -54,7 +54,7 @@
 <script>
 function cheatStatus(message, danger) { $('#cheatStatus').toggleClass('text-danger', !!danger).toggleClass('text-success', !danger).text(message || ''); }
 function cheatBytes(bytes) { return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`; }
-function escapeCheatHtml(text) { return $('<div>').text(text || '').html(); }
+function escapeCheatHtml(text) { return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 let cheatTitleSearchTimer = null;
 let availableCheats = [];
 function searchCheatTitles() {

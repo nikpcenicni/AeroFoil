@@ -369,6 +369,7 @@
                         <div>
                             <h2 class="mb-2">Settings</h2>
                             <div class="settings-page-subtitle">Configure AeroFoil library behavior, shop access, and download automation from a single workspace.</div>
+                            <div id="proxyTrustWarning" class="alert alert-warning small mt-3 mb-0 d-none" role="alert"></div>
                         </div>
                         <div class="settings-page-meta">
                             <button class="btn btn-outline-secondary d-md-none" type="button" id="sidebarToggleMobile" aria-label="Toggle sidebar">
@@ -887,7 +888,7 @@
                                 <input type="checkbox" class="form-check-input" id="externalTinfoilOnlyCheck"
                                     aria-describedby="externalTinfoilOnlyCheckHelp">
                                 <label class="form-check-label" for="externalTinfoilOnlyCheck">External access: Tinfoil/CyberFoil only</label>
-                                <div id="externalTinfoilOnlyCheckHelp" class="form-text">If enabled, requests from external/public IP addresses are allowed only for Tinfoil/CyberFoil shop clients (detected by the Tinfoil header set and/or matching <code>User-Agent</code>). Private/local network access is unchanged.</div>
+                                <div id="externalTinfoilOnlyCheckHelp" class="form-text">If enabled, requests from external/public IP addresses are allowed only for Tinfoil/CyberFoil shop clients (detected by the Tinfoil header set and/or matching <code>User-Agent</code>). Private/local network access is unchanged. This hides the web UI from casual visitors but is not a security boundary: any client can send those headers, so shop logins and permissions still do the protecting.</div>
                             </div>
                             <div class="form-check">
                                 <input type="checkbox" class="form-check-input" id="encryptShopCheck"
@@ -1872,6 +1873,21 @@
             const text = date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : 'Unknown';
             $('#' + entry[1]).text('Source updated: ' + text);
         });
+    }
+
+    function renderProxyTrustWarning(warning) {
+        const el = $('#proxyTrustWarning');
+        if (!warning || !warning.peer) {
+            el.addClass('d-none').text('');
+            return;
+        }
+        el.removeClass('d-none').text(
+            'Requests from ' + warning.peer + ' include ' + warning.header + ', but that address is not a trusted proxy, so the header is ignored. '
+            + 'If AeroFoil runs behind this proxy, set AEROFOIL_TRUSTED_PROXIES and AEROFOIL_TRUST_PROXY_HEADERS=true (or security.trusted_proxies '
+            + 'and trust_proxy_headers in settings.yaml); until then '
+            + 'every client appears to come from the proxy, which weakens failed-login lockouts and country rules. If there is no proxy, someone '
+            + 'sent these headers directly and you can ignore this.'
+        );
     }
 
     function fillOidcSettings(oidc) {
@@ -3351,6 +3367,7 @@
             $('#nxVersionsEnabledCheck').prop('checked', !!(result.metadata_sources || {}).nx_versions_enabled);
             fillMetadataSourceStatus(result.metadata_source_status);
             fillOidcSettings(result.oidc);
+            renderProxyTrustWarning(result.proxy_warning);
 
             // Fill region and language
             setInputVal("selectRegion", titlesSettings['region']);

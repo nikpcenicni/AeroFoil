@@ -228,13 +228,28 @@ class BasicRequestTests(AppPasswordTestBase):
             auth._auth_failure_burst.clear()
         self.assertNotIn('203.0.113.10', auth._auth_ip_lockouts)
 
-    def test_request_username_maps_login_name_to_owner(self):
+    def test_verified_identity_is_the_app_password_owner(self):
         user = self.make_user()
-        row, _ = self.make_app_password(user)
-        with self.flask_app.test_request_context('/'):
-            self.assertEqual(app_passwords.owner_username_for_login(row.login_name), 'example-user')
-            self.assertEqual(app_passwords.owner_username_for_login('example-user'), 'example-user')
-            self.assertEqual(app_passwords.owner_username_for_login('unknown-name'), 'unknown-name')
+        row, secret = self.make_app_password(user)
+        with self.request_ctx(row.login_name, secret):
+            from flask import request
+            auth.basic_auth(request)
+            self.assertEqual(auth.verified_basic_auth_user().user, 'example-user')
+
+    def test_unverified_username_is_not_an_identity(self):
+        self.make_user()
+        with self.request_ctx('example-user', 'wrong-password'):
+            from flask import request
+            success, error, _ = auth.basic_auth(request)
+            self.assertFalse(success)
+            self.assertEqual(error, 'Invalid username or password.')
+            self.assertIsNone(auth.verified_basic_auth_user())
+
+    def test_unknown_user_gets_the_same_message(self):
+        with self.request_ctx('missing-user', 'whatever'):
+            from flask import request
+            _, error, _ = auth.basic_auth(request)
+        self.assertEqual(error, 'Invalid username or password.')
 
 
 class RecordUseTests(AppPasswordTestBase):

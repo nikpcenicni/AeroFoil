@@ -15,6 +15,13 @@
                     <h4 class="alert-heading">Create an admin account</h4>
                     <p class="mb-0">Authentication is currently disabled until an admin account exists. Create the first admin user below.</p>
                 </div>
+                <div class="card mb-3">
+                    <div class="card-body">
+                        <label for="inputSetupToken" class="form-label">Setup token</label>
+                        <input type="text" class="form-control" id="inputSetupToken" autocomplete="off" spellcheck="false">
+                        <div class="form-text">Printed in the server log at startup (for Docker: <code>docker logs aerofoil</code>) and saved in <code>config/setup-token.txt</code>.</div>
+                    </div>
+                </div>
                 {% endif %}
 
                 <div class="card mb-3">
@@ -534,9 +541,12 @@
     }
 
     function _escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text == null ? '' : String(text);
-        return div.innerHTML;
+        return String(text ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function _permsScore(user) {
@@ -1074,6 +1084,10 @@
             $('#inputNewUserPassword').addClass('is-invalid');
             $('#newUserPasswordFeedback').text('Password is required.');
             formOk = false;
+        } else if (password.length < 8) {
+            $('#inputNewUserPassword').addClass('is-invalid');
+            $('#newUserPasswordFeedback').text('Password must be at least 8 characters.');
+            formOk = false;
         } else {
             $('#inputNewUserPassword').removeClass('is-invalid');
         }
@@ -1094,6 +1108,9 @@
             admin_access: admin_access,
             max_rating: max_rating,
         }
+        if ($('#inputSetupToken').length) {
+            data.setup_token = ($('#inputSetupToken').val() || '').trim();
+        }
 
         $.ajax({
             url: "/api/user/signup",
@@ -1111,6 +1128,11 @@
                     setInputVal("selectNewUserMaxRating", "")
                     fillUserTable();
                 }
+            },
+            error: function (xhr) {
+                const errors = (xhr.responseJSON && Array.isArray(xhr.responseJSON.errors)) ? xhr.responseJSON.errors : [];
+                $('#inputNewUserPassword').addClass('is-invalid');
+                $('#newUserPasswordFeedback').text(errors.length ? errors.join(' ') : 'Could not create the user.');
             }
         });
     }

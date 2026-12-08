@@ -15,7 +15,6 @@ from flask import Blueprint, current_app, jsonify, redirect, request, session, u
 from flask_login import current_user, login_required, login_user
 from werkzeug.security import generate_password_hash
 
-from app import app_passwords
 from app.auth import (
     _effective_client_ip,
     _get_auth_protection_config,
@@ -25,6 +24,10 @@ from app.auth import (
     _trust_proxy_headers,
     access_required,
     admin_account_created,
+    bump_session_version,
+    refresh_own_session,
+    safe_next_url as _auth_safe_next_url,
+    username_conflicts,
 )
 from app.db import db, User, utc_now
 from app.settings import (
@@ -122,15 +125,8 @@ def reset_client_cache():
 
 # --- URLs -------------------------------------------------------------------
 
-def safe_next_url(value):
-    """Only allow same-origin relative paths as post-login targets."""
-    text = str(value or '').strip()
-    if not text.startswith('/') or text.startswith('//') or '\\' in text:
-        return '/'
-    parsed = urlparse(text)
-    if parsed.scheme or parsed.netloc:
-        return '/'
-    return text
+# Kept as a module attribute for callers and tests that use oidc.safe_next_url.
+safe_next_url = _auth_safe_next_url
 
 
 def external_base_url(settings=None):
@@ -204,7 +200,8 @@ def map_groups(cfg, groups):
 
 
 def _sanitize_username(value):
-    text = re.sub(r'[^A-Za-z0-9._@-]+', '-', str(value or '').strip()).strip('-.')
+    # Only characters that survive secure_filename, so the save folder matches the username.
+    text = re.sub(r'[^A-Za-z0-9._-]+', '-', str(value or '').strip()).strip('-.')
     return text[:USERNAME_MAX_LENGTH - 4]
 
 
@@ -223,7 +220,7 @@ def username_from_claims(cfg, claims):
 
 
 def _username_taken(name):
-    return User.query.filter_by(user=name).first() is not None or app_passwords.is_app_password_login_name(name)
+    return username_conflicts(name)
 
 
 def unique_username(base):
@@ -655,6 +652,7 @@ def unlink_api():
     if not is_local:
         # The stored password is random, so an admin must set one before the user can sign in.
         target.auth_source = 'local'
+        bump_session_version(target)
         notes.append('Set a new password for this user before they can sign in.')
     db.session.commit()
     _log_login_event('oidc_unlink', username=target.user, ok=True, status_code=200, window_s=0)
@@ -672,7 +670,9 @@ def sso_only_api():
         return jsonify({'success': False, 'errors': [reason]}), 400
     user.auth_source = 'oidc'
     user.password = generate_password_hash(secrets.token_urlsafe(48), method='scrypt')
+    bump_session_version(user)
     db.session.commit()
+    refresh_own_session(user)
     _log_login_event('oidc_sso_only', username=user.user, ok=True, status_code=200, window_s=0)
     logger.info('User %s switched to SSO-only sign-in.', user.user)
     return jsonify({'success': True, 'sso': account_status(user)})
