@@ -2378,8 +2378,7 @@ def save_sync_access(f):
 
 @login_manager.user_loader
 def load_user(user_id):
-    # since the user_id is just the primary key of our user table, use it in the query for the user
-    return User.query.filter_by(id=user_id).first()
+    return load_user_for_session(user_id)
 
 def reload_conf():
     global app_settings
@@ -2508,6 +2507,8 @@ def create_app():
     # Lax keeps the session cookie on the top-level redirect back from an SSO provider.
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
     app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
+    # Remember-me cookies last 30 days instead of Flask-Login's default of one year.
+    app.config['REMEMBER_COOKIE_DURATION'] = timedelta(days=30)
 
     db.init_app(app)
     migrate.init_app(app, db)

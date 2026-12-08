@@ -25,6 +25,8 @@ from app.auth import (
     _trust_proxy_headers,
     access_required,
     admin_account_created,
+    bump_session_version,
+    refresh_own_session,
     safe_next_url as _auth_safe_next_url,
 )
 from app.db import db, User, utc_now
@@ -649,6 +651,7 @@ def unlink_api():
     if not is_local:
         # The stored password is random, so an admin must set one before the user can sign in.
         target.auth_source = 'local'
+        bump_session_version(target)
         notes.append('Set a new password for this user before they can sign in.')
     db.session.commit()
     _log_login_event('oidc_unlink', username=target.user, ok=True, status_code=200, window_s=0)
@@ -666,7 +669,9 @@ def sso_only_api():
         return jsonify({'success': False, 'errors': [reason]}), 400
     user.auth_source = 'oidc'
     user.password = generate_password_hash(secrets.token_urlsafe(48), method='scrypt')
+    bump_session_version(user)
     db.session.commit()
+    refresh_own_session(user)
     _log_login_event('oidc_sso_only', username=user.user, ok=True, status_code=200, window_s=0)
     logger.info('User %s switched to SSO-only sign-in.', user.user)
     return jsonify({'success': True, 'sso': account_status(user)})

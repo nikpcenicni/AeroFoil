@@ -196,6 +196,8 @@ class User(UserMixin, db.Model):
     oidc_issuer = db.Column(db.String(512))
     oidc_subject = db.Column(db.String(255))
     last_sso_login_at = db.Column(db.DateTime)
+    # Bumped when credentials change; sessions and remember-me cookies carry it.
+    session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
     __table_args__ = (
         db.UniqueConstraint('oidc_issuer', 'oidc_subject', name='uq_user_oidc_identity'),
@@ -204,6 +206,11 @@ class User(UserMixin, db.Model):
     @property
     def is_admin(self):
         return self.admin_access
+
+    def get_id(self):
+        version = int(self.session_version or 0)
+        # Version 0 keeps the historical plain id so existing sessions stay valid.
+        return str(self.id) if version == 0 else f'{self.id}:{version}'
 
     def has_shop_access(self):
         return bool(self.shop_access) and not bool(self.frozen)

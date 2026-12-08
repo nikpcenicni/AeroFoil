@@ -31,6 +31,46 @@ _admin_exists_cache = {'value': None, 'ts': 0.0}
 _ADMIN_EXISTS_CACHE_TTL_S = 30
 
 
+MIN_PASSWORD_LENGTH = 8
+
+
+def password_policy_errors(password):
+    if not password or len(str(password)) < MIN_PASSWORD_LENGTH:
+        return [f'Password must be at least {MIN_PASSWORD_LENGTH} characters.']
+    return []
+
+
+def load_user_for_session(session_id):
+    """Resolve a Flask-Login id of the form "<id>" or "<id>:<session_version>".
+
+    A stale version means the session predates a credential change and is rejected.
+    """
+    raw_id, _, raw_version = str(session_id or '').partition(':')
+    try:
+        uid = int(raw_id)
+        version = int(raw_version or 0)
+    except (TypeError, ValueError):
+        return None
+    user = User.query.filter_by(id=uid).first()
+    if user is None or int(getattr(user, 'session_version', 0) or 0) != version:
+        return None
+    return user
+
+
+def bump_session_version(user):
+    """Invalidate every existing session and remember-me cookie for this user."""
+    user.session_version = int(getattr(user, 'session_version', 0) or 0) + 1
+
+
+def refresh_own_session(user):
+    """Keep the caller signed in after bumping their own session version."""
+    try:
+        if current_user.is_authenticated and int(current_user.id) == int(user.id):
+            login_user(user)
+    except Exception:
+        pass
+
+
 def safe_next_url(value):
     """Only allow same-origin relative paths as post-login targets."""
     from urllib.parse import urlparse
@@ -850,7 +890,9 @@ def create_or_update_user(username, password, admin_access=False, shop_access=Fa
         if getattr(user, 'frozen', False) and admin_access:
             user.frozen = False
             user.frozen_message = None
-        user.password = generate_password_hash(password, method='scrypt')
+        if not check_password_hash(user.password, password):
+            user.password = generate_password_hash(password, method='scrypt')
+            bump_session_version(user)
     else:
         if app_passwords.is_app_password_login_name(username):
             logger.error(f'Error creating user {username}, name is used by an app password')
@@ -867,6 +909,8 @@ def init_user_from_environment(environment_name, admin=False):
     """
     username = os.getenv(environment_name + '_NAME')
     password = os.getenv(environment_name + '_PASSWORD')
+    if username and password and password_policy_errors(password):
+        logger.warning(f'{environment_name}_PASSWORD is shorter than {MIN_PASSWORD_LENGTH} characters; use a longer password.')
     if username and password:
         if admin:
             logger.info('Initializing an admin user from environment variable...')
@@ -1181,6 +1225,8 @@ def freeze_user():
     else:
         user.frozen = bool(frozen)
         user.frozen_message = message if user.frozen else None
+        if user.frozen:
+            bump_session_version(user)
         db.session.commit()
         logger.info(f"Updated frozen state for user {user.id} ({user.user}): {user.frozen}")
 
@@ -1243,6 +1289,9 @@ def update_user():
     if not user:
         errors.append('User not found.')
 
+    if password:
+        errors.extend(password_policy_errors(password))
+
     if user and username != user.user:
         existing_user = User.query.filter_by(user=username).first()
         if existing_user or app_passwords.is_app_password_login_name(username):
@@ -1271,7 +1320,9 @@ def update_user():
             user.frozen_message = None
         if password:
             user.password = generate_password_hash(password, method='scrypt')
+            bump_session_version(user)
         db.session.commit()
+        refresh_own_session(user)
         _invalidate_admin_exists_cache()
         logger.info(f'Successfully updated user {user.id} ({username}).')
 
@@ -1310,12 +1361,16 @@ def reset_user_password():
             errors.append('Current password is required.')
         elif user and not check_password_hash(user.password, current_password):
             errors.append('Current password is incorrect.')
+    if password:
+        errors.extend(password_policy_errors(password))
 
     if errors:
         success = False
     else:
         user.password = generate_password_hash(password, method='scrypt')
+        bump_session_version(user)
         db.session.commit()
+        refresh_own_session(user)
         if requester_is_admin and int(getattr(user, 'id', 0) or 0) != int(requester_id or 0):
             logger.info(f'Successfully reset password for user {user.id} ({user.user}).')
         else:
@@ -1337,6 +1392,9 @@ def signup_post():
     password = data['password']
     admin_access = data['admin_access']
     max_rating = normalize_max_rating(data.get('max_rating'))
+    policy_errors = password_policy_errors(password)
+    if policy_errors:
+        return jsonify({'success': False, 'status_code': 400, 'errors': policy_errors}), 400
     if admin_access:
         shop_access = True
         backup_access = True

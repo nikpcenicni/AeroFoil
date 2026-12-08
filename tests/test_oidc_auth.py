@@ -72,7 +72,7 @@ class OidcTestBase(unittest.TestCase):
         db.init_app(cls.flask_app)
         auth.login_manager.init_app(cls.flask_app)
         if getattr(auth.login_manager, '_user_callback', None) is None:
-            auth.login_manager.user_loader(lambda user_id: db.session.get(User, int(user_id)))
+            auth.login_manager.user_loader(auth.load_user_for_session)
         cls.flask_app.register_blueprint(auth.auth_blueprint)
         cls.flask_app.register_blueprint(oidc.oidc_blueprint)
 

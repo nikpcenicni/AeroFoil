@@ -1077,6 +1077,10 @@
             $('#inputNewUserPassword').addClass('is-invalid');
             $('#newUserPasswordFeedback').text('Password is required.');
             formOk = false;
+        } else if (password.length < 8) {
+            $('#inputNewUserPassword').addClass('is-invalid');
+            $('#newUserPasswordFeedback').text('Password must be at least 8 characters.');
+            formOk = false;
         } else {
             $('#inputNewUserPassword').removeClass('is-invalid');
         }
@@ -1114,6 +1118,11 @@
                     setInputVal("selectNewUserMaxRating", "")
                     fillUserTable();
                 }
+            },
+            error: function (xhr) {
+                const errors = (xhr.responseJSON && Array.isArray(xhr.responseJSON.errors)) ? xhr.responseJSON.errors : [];
+                $('#inputNewUserPassword').addClass('is-invalid');
+                $('#newUserPasswordFeedback').text(errors.length ? errors.join(' ') : 'Could not create the user.');
             }
         });
     }
