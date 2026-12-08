@@ -140,6 +140,10 @@ spec:
             {{- end }}
             - name: AEROFOIL_SAVE_SYNC_QUOTA_MB
               value: {{ int64 .Values.security.saveSyncQuotaMb | quote }}
+            {{- with .Values.docsBaseUrl }}
+            - name: AEROFOIL_DOCS_BASE_URL
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.persistence.conversionTmp.enabled }}
             - name: AEROFOIL_CONVERSION_STAGING_ENABLED
               value: "true"

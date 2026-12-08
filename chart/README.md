@@ -66,6 +66,7 @@ Or create the admin at startup with `admin.enabled`, `admin.username` and `admin
 | `security.saveSyncQuotaMb` | `10240` | Per-user save backup storage limit |
 | `ingress.enabled` | `false` | Create an Ingress for `ingress.host` |
 | `hostNetwork` | `false` | Needed only for LAN discovery (UDP broadcast) |
+| `docsBaseUrl` | `""` | Where the web UI's documentation links point; empty keeps the URL baked into the image |
 | `extraEnv` / `extraEnvFrom` | `[]` | Any other `AEROFOIL_*` variable from the main README |
 
 See `values.yaml` for every option.

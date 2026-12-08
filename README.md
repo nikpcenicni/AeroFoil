@@ -125,6 +125,7 @@ New `AEROFOIL_*` variables are preferred. Legacy `OWNFOIL_*` names are still acc
 - `PUID` / `PGID`: control the user ID/group ID inside the container (default `1000:1000`). `0` (root) is refused unless `AEROFOIL_ALLOW_ROOT=true` is set.
 - `USER_ADMIN_NAME` / `USER_ADMIN_PASSWORD`: create or update an admin user at startup (default: unset).
 - `USER_GUEST_NAME` / `USER_GUEST_PASSWORD`: create or update a regular user at startup (default: unset).
+- `AEROFOIL_DOCS_BASE_URL`: base URL for documentation links in the web UI (default: the upstream repository's `docs/`). Images built by a repository's CI set it to that repository, e.g. `https://github.com/<owner>/<repo>/blob/<branch>/docs`; for local builds pass `--build-arg AEROFOIL_DOCS_BASE_URL=…`.
 - `AEROFOIL_DB_FILE`: override SQLite database file path (legacy `OWNFOIL_DB_FILE` also supported).
 - `AEROFOIL_VERSION`: override app version label (legacy `OWNFOIL_VERSION` and `APP_VERSION` also supported).
 - `AEROFOIL_ALLOW_ROOT`: allow `PUID`/`PGID` `0` in the container (`true`/`false`, default: `false`).

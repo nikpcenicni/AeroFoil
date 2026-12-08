@@ -68,6 +68,11 @@ security:
   # Per-user save backup storage limit in MiB (0 = unlimited).
   saveSyncQuotaMb: 10240
 
+# Where documentation links in the web UI point, for example
+# https://github.com/<owner>/<repo>/blob/<branch>/docs. Empty keeps the value
+# baked into the image (images built by this repository's CI link to it).
+docsBaseUrl: ""
+
 # Extra environment variables, for example AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE.
 extraEnv: []
 #  - name: LOG_LEVEL

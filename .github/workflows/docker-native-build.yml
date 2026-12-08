@@ -23,6 +23,9 @@ permissions:
 
 env:
   IMAGE: luketanti/aerofoil
+  # Documentation links in the web UI point at the repository that built the
+  # image, so images built from a fork link to the fork's docs.
+  DOCS_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch || 'master' }}/docs
 
 jobs:
   build:
@@ -68,6 +71,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             AEROFOIL_VERSION=${{ inputs.version }}
+            AEROFOIL_DOCS_BASE_URL=${{ env.DOCS_BASE_URL }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ inputs.cache_scope }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ inputs.cache_scope }}-${{ matrix.arch }}
@@ -79,14 +83,16 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
           EXPECTED_ARCH: ${{ matrix.arch }}
           EXPECTED_VERSION: ${{ inputs.version }}
+          EXPECTED_DOCS_BASE_URL: ${{ env.DOCS_BASE_URL }}
         run: |
           docker run --rm --entrypoint python \
-            -e EXPECTED_ARCH -e EXPECTED_VERSION "$IMAGE@$DIGEST" -c '
+            -e EXPECTED_ARCH -e EXPECTED_VERSION -e EXPECTED_DOCS_BASE_URL "$IMAGE@$DIGEST" -c '
           import os, platform, stat
           import flask, sqlalchemy, zstandard
           expected_machine = {"amd64": "x86_64", "arm64": "aarch64"}[os.environ["EXPECTED_ARCH"]]
           assert platform.machine() == expected_machine, platform.machine()
           assert os.environ["AEROFOIL_VERSION"] == os.environ["EXPECTED_VERSION"]
+          assert os.environ["AEROFOIL_DOCS_BASE_URL"] == os.environ["EXPECTED_DOCS_BASE_URL"]
           assert os.stat("/app/run.sh").st_mode & stat.S_IXUSR
           print("Container architecture, version, dependencies, and entrypoint verified")'
 
