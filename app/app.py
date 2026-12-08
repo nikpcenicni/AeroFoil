@@ -4894,6 +4894,7 @@ def get_settings_api():
     settings['metadata_source_status'] = metadata_sources.get_metadata_source_status()
     from app import oidc
     settings['oidc'] = oidc.settings_payload(app_settings)
+    settings['proxy_warning'] = get_proxy_trust_warning()
     return jsonify(settings)
 
 @app.post('/api/settings/content-filter')

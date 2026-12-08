@@ -195,7 +195,62 @@ def _is_permanently_blocked_ip(client_ip, config):
     return False
 
 
+ACCOUNT_LOCKOUT_PREFIX = 'user:'
+
+
+def _lockout_key(value):
+    """Key for temporary lockouts: IPv6 clients are grouped by /64, accounts by name."""
+    text = str(value or '').strip()
+    if not text or text.startswith(ACCOUNT_LOCKOUT_PREFIX):
+        return text
+    try:
+        import ipaddress
+        ip = ipaddress.ip_address(text.strip('[]'))
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                return str(ip.ipv4_mapped)
+            return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+        return str(ip)
+    except ValueError:
+        return text
+
+
+def _account_key(username):
+    name = str(username or '').strip().lower()[:100]
+    return f'{ACCOUNT_LOCKOUT_PREFIX}{name}' if name else ''
+
+
+def _account_lockout_config(config):
+    """Accounts lock after more failures than one IP, so a few typos never lock a user out."""
+    out = dict(config or {})
+    out['threshold'] = max(int(out.get('threshold') or 5) * 3, 10)
+    return out
+
+
+def _account_lockout_remaining_s(username):
+    key = _account_key(username)
+    return _temporary_lockout_remaining_s(key) if key else 0
+
+
+def _record_failure_for(client_ip, username, config):
+    """Count a failed sign-in against the client IP and the account name."""
+    ip_triggered, _ = _record_auth_failure(client_ip, config)
+    account = _account_key(username)
+    account_triggered = False
+    if account:
+        account_triggered, _ = _record_auth_failure(account, _account_lockout_config(config))
+    return ip_triggered or account_triggered
+
+
+def _clear_failures_for(client_ip, username):
+    _clear_auth_failures(client_ip)
+    account = _account_key(username)
+    if account:
+        _clear_auth_failures(account)
+
+
 def _temporary_lockout_remaining_s(client_ip):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return 0
     now = time.time()
@@ -217,6 +272,7 @@ def _is_ip_blocked(client_ip, config):
 
 
 def _record_auth_failure(client_ip, config):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return False, 0
     if not bool(config.get('lockout_enabled')):
@@ -266,6 +322,7 @@ def _record_auth_failure(client_ip, config):
 
 
 def _clear_auth_failures(client_ip):
+    client_ip = _lockout_key(client_ip)
     if not client_ip:
         return
     with _auth_ip_state_lock:
@@ -548,8 +605,50 @@ def _peer_is_trusted_proxy(settings: dict) -> bool:
         return False
 
 
+_FORWARDING_HEADERS = ('X-Forwarded-For', 'X-Real-IP', 'Forwarded', 'CF-Connecting-IP',
+                       'True-Client-IP', 'X-Forwarded-Host', 'X-Forwarded-Proto')
+_proxy_warning_lock = threading.Lock()
+_proxy_warning = {}
+
+
+def _note_untrusted_forwarding(settings):
+    """Remember forwarding headers from a peer that is not a trusted proxy.
+
+    Behind an unconfigured proxy every client looks like the proxy, which breaks
+    per-client lockouts and country rules, so admins are warned in Settings.
+    """
+    try:
+        header = next((name for name in _FORWARDING_HEADERS if request.headers.get(name)), None)
+        if not header:
+            return
+        if _trust_proxy_headers(settings) and _peer_is_trusted_proxy(settings):
+            return
+        peer = _peer_ip()
+        with _proxy_warning_lock:
+            first = not _proxy_warning
+            _proxy_warning.update({
+                'peer': peer,
+                'header': header,
+                'last_seen': int(time.time()),
+                'trust_proxy_headers': _trust_proxy_headers(settings),
+            })
+        if first:
+            logger.warning(
+                'Ignoring %s from %s because it is not a trusted proxy. If AeroFoil runs behind this proxy, '
+                'add it to security.trusted_proxies and enable trust_proxy_headers.', header, peer,
+            )
+    except Exception:
+        pass
+
+
+def get_proxy_trust_warning():
+    with _proxy_warning_lock:
+        return dict(_proxy_warning) if _proxy_warning else None
+
+
 def _effective_client_ip(settings: dict) -> str:
     """Return client IP, trusting proxy headers only from configured proxies."""
+    _note_untrusted_forwarding(settings)
     peer = _peer_ip()
     xff = (request.headers.get('X-Forwarded-For') or '').strip()
     if xff and _trust_proxy_headers(settings) and _peer_is_trusted_proxy(settings):
@@ -825,6 +924,11 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
 
     username = auth.username
     password = auth.password
+    account_remaining_s = _account_lockout_remaining_s(username)
+    if account_remaining_s > 0:
+        _log_login_event(f'{event_prefix}_blocked_account', username=username, ok=False, status_code=429, window_s=15)
+        return _auth_result(status=429, reason='blocked',
+                            error=f'Too many failed attempts for this account. Try again in {int(account_remaining_s)}s.')
     result = authenticate_basic_credentials(username, password, required_scope=required_scope)
     credential = result['credential']
     owner = result['user']
@@ -832,7 +936,7 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
     suffix = '_app_password' if credential is not None else ''
 
     if result['ok']:
-        _clear_auth_failures(client_ip)
+        _clear_failures_for(client_ip, username)
         if credential is not None:
             app_passwords.record_use(credential, remote_addr=client_ip)
         # Basic auth may be sent on every request; dedupe to avoid log spam.
@@ -848,7 +952,7 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
     _log_login_event(f'{event_prefix}_failed_{reason}{suffix}', username=log_name, ok=False,
                      status_code=result['status'], window_s=30)
     if reason in _LOCKOUT_COUNTED_REASONS and _should_count_failure(client_ip, username=username, password=password):
-        lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+        lockout_triggered = _record_failure_for(client_ip, username, auth_config)
         if lockout_triggered:
             _log_login_event(f'{event_prefix}_lockout_activated', username=log_name, ok=False, status_code=429, window_s=10)
     return result
@@ -1040,6 +1144,11 @@ def login():
             _log_login_event('login_blocked_temporary_ip', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login'))
 
+    if _account_lockout_remaining_s(username) > 0:
+        logger.warning(f'Blocked web login for temporarily locked account {username}')
+        _log_login_event('login_blocked_account', username=username, ok=False, status_code=429, window_s=10)
+        return redirect(url_for('auth.login'))
+
     user = User.query.filter_by(user=username).first()
 
     # check if the user actually exists
@@ -1048,7 +1157,7 @@ def login():
         logger.warning(f'Incorrect login for user {username}')
         _log_login_event('login_failed_unknown_user', username=username, ok=False, status_code=401, window_s=15)
         if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+            lockout_triggered = _record_failure_for(client_ip, username, auth_config)
             if lockout_triggered:
                 _log_login_event('login_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login')) # if the user doesn't exist or password is wrong, reload the page
@@ -1058,7 +1167,7 @@ def login():
         logger.warning(f'Incorrect login for user {username}')
         _log_login_event('login_failed_bad_password', username=username, ok=False, status_code=401, window_s=15)
         if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+            lockout_triggered = _record_failure_for(client_ip, username, auth_config)
             if lockout_triggered:
                 _log_login_event('login_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
         return redirect(url_for('auth.login'))
@@ -1081,7 +1190,7 @@ def login():
 
     # if the above check passes, then we know the user has the right credentials
     logger.info(f'Sucessfull login for user {username}')
-    _clear_auth_failures(client_ip)
+    _clear_failures_for(client_ip, username)
     login_user(user, remember=remember)
     _log_login_event('login_success', username=username, ok=True, status_code=200, window_s=0)
 

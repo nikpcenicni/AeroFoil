@@ -166,5 +166,62 @@ class SetupTokenTests(OidcTestBase):
             self.assertTrue(auth._bootstrap_request_allowed(self.settings))
 
 
+class LockoutHardeningTests(OidcTestBase):
+    def setUp(self):
+        super().setUp()
+        self.make_user('example-user')
+        self.settings['security'] = {'auth_ip_lockout_threshold': 2}
+
+    def basic(self, username, password, remote):
+        import base64
+        token = base64.b64encode(f'{username}:{password}'.encode()).decode()
+        return self.flask_app.test_request_context('/', headers={'Authorization': f'Basic {token}'},
+                                                   environ_base={'REMOTE_ADDR': remote})
+
+    def fail(self, remote, username='example-user'):
+        auth._auth_failure_burst.clear()
+        with self.basic(username, 'wrong-password', remote):
+            from flask import request
+            return auth.authenticate_basic_request(request)
+
+    def test_ipv6_clients_in_one_slash64_share_a_lockout(self):
+        self.fail('2001:db8:1:2::10')
+        self.fail('2001:db8:1:2::20')
+        self.assertIn('2001:db8:1:2::/64', auth._auth_ip_lockouts)
+        result = self.fail('2001:db8:1:2::30')
+        self.assertEqual(result['reason'], 'blocked')
+
+    def test_distributed_guessing_locks_the_account(self):
+        threshold = auth._account_lockout_config({'threshold': 2})['threshold']
+        for index in range(threshold):
+            self.fail(f'198.51.100.{index + 1}')
+        self.assertIn('user:example-user', auth._auth_ip_lockouts)
+        with self.basic('example-user', 'example-pass', '203.0.113.200'):
+            from flask import request
+            result = auth.authenticate_basic_request(request)
+        self.assertEqual(result['reason'], 'blocked')
+
+    def test_success_clears_account_failures(self):
+        self.fail('198.51.100.1')
+        with self.basic('example-user', 'example-pass', '198.51.100.2'):
+            from flask import request
+            self.assertTrue(auth.authenticate_basic_request(request)['ok'])
+        self.assertNotIn('user:example-user', auth._auth_failed_attempts)
+
+    def test_untrusted_forwarding_headers_are_reported(self):
+        auth._proxy_warning.clear()
+        with self.flask_app.test_request_context('/', headers={'X-Forwarded-For': '203.0.113.7'},
+                                                 environ_base={'REMOTE_ADDR': '172.18.0.2'}):
+            self.assertEqual(auth._effective_client_ip(self.settings), '172.18.0.2')
+        warning = auth.get_proxy_trust_warning()
+        self.assertEqual((warning['peer'], warning['header']), ('172.18.0.2', 'X-Forwarded-For'))
+        auth._proxy_warning.clear()
+        self.settings['security'] = {'trust_proxy_headers': True, 'trusted_proxies': ['172.18.0.0/16']}
+        with self.flask_app.test_request_context('/', headers={'X-Forwarded-For': '203.0.113.7'},
+                                                 environ_base={'REMOTE_ADDR': '172.18.0.2'}):
+            self.assertEqual(auth._effective_client_ip(self.settings), '203.0.113.7')
+        self.assertIsNone(auth.get_proxy_trust_warning())
+
+
 if __name__ == '__main__':
     unittest.main()
