@@ -521,6 +521,127 @@ def _normalize_security_settings(raw_security):
     return merged
 
 
+OIDC_SECRET_MASK = '********'
+OIDC_ENV_FIELDS = {
+    'enabled': 'AEROFOIL_OIDC_ENABLED',
+    'display_name': 'AEROFOIL_OIDC_DISPLAY_NAME',
+    'issuer': 'AEROFOIL_OIDC_ISSUER',
+    'client_id': 'AEROFOIL_OIDC_CLIENT_ID',
+    'client_secret': 'AEROFOIL_OIDC_CLIENT_SECRET',
+    'scopes': 'AEROFOIL_OIDC_SCOPES',
+    'redirect_uri': 'AEROFOIL_OIDC_REDIRECT_URI',
+}
+
+
+def _normalize_group_list(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    out = []
+    for item in raw:
+        for segment in str(item or '').replace('\r', '\n').replace(',', '\n').split('\n'):
+            value = segment.strip()
+            if value and value not in out:
+                out.append(value)
+    return out
+
+
+def _normalize_oidc_scopes(raw):
+    parts = []
+    for part in str(raw or '').replace(',', ' ').split():
+        if part not in parts:
+            parts.append(part)
+    if 'openid' not in parts:
+        parts.insert(0, 'openid')
+    return ' '.join(parts)
+
+
+def _normalize_oidc_settings(raw_oidc):
+    defaults = DEFAULT_SETTINGS.get('oidc', {}) or {}
+    merged = defaults.copy()
+    if isinstance(raw_oidc, dict):
+        merged.update(raw_oidc)
+    for key in ('enabled', 'require_group', 'auto_provision', 'allow_local_login',
+                'disable_local_basic_auth', 'end_session'):
+        merged[key] = _coerce_bool(merged.get(key), default=defaults.get(key, False))
+    for key in ('display_name', 'issuer', 'client_id', 'client_secret', 'redirect_uri',
+                'username_claim', 'groups_claim'):
+        merged[key] = str(merged.get(key) or '').strip()
+    merged['display_name'] = merged['display_name'][:40] or defaults.get('display_name', 'SSO')
+    merged['issuer'] = merged['issuer'].rstrip('/')
+    merged['username_claim'] = merged['username_claim'] or defaults.get('username_claim', 'preferred_username')
+    merged['groups_claim'] = merged['groups_claim'] or defaults.get('groups_claim', 'groups')
+    merged['scopes'] = _normalize_oidc_scopes(merged.get('scopes'))
+    for key in ('admin_groups', 'shop_groups', 'backup_groups'):
+        merged[key] = _normalize_group_list(merged.get(key))
+    return {key: merged[key] for key in defaults}
+
+
+def get_oidc_env_overrides():
+    """Return OIDC fields set through environment variables (never written to settings.yaml)."""
+    overrides = {}
+    for field, env_key in OIDC_ENV_FIELDS.items():
+        raw = os.environ.get(env_key)
+        if raw is None:
+            continue
+        if field == 'enabled':
+            value = _read_env_bool(env_key)
+            if value is None:
+                continue
+            overrides[field] = value
+        else:
+            overrides[field] = str(raw).strip()
+    return overrides
+
+
+def get_effective_oidc_settings(settings=None):
+    if settings is None:
+        settings = load_settings()
+    stored = (settings or {}).get('oidc') or {}
+    merged = dict(stored)
+    merged.update(get_oidc_env_overrides())
+    return _normalize_oidc_settings(merged)
+
+
+def _is_private_or_local_host(host):
+    import ipaddress
+    host = str(host or '').strip().strip('[]').lower()
+    if not host:
+        return False
+    if host == 'localhost' or host.endswith('.localhost') or host.endswith('.local') or '.' not in host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def validate_oidc_settings(effective):
+    """Return a list of error strings for an effective OIDC configuration."""
+    from urllib.parse import urlparse
+    errors = []
+    if not effective.get('enabled'):
+        return errors
+    issuer = effective.get('issuer') or ''
+    parsed = urlparse(issuer)
+    if not issuer or parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        errors.append('Issuer must be an http(s) URL.')
+    elif parsed.scheme == 'http' and not _is_private_or_local_host(parsed.hostname):
+        errors.append('Issuer must use https unless it is on a private network.')
+    if not effective.get('client_id'):
+        errors.append('Client ID is required.')
+    redirect_uri = effective.get('redirect_uri') or ''
+    if redirect_uri:
+        parsed_redirect = urlparse(redirect_uri)
+        if parsed_redirect.scheme not in ('http', 'https') or not parsed_redirect.hostname:
+            errors.append('Redirect URI must be an absolute http(s) URL.')
+    return errors
+
+
 def _normalize_shop_settings(raw_shop):
     defaults = DEFAULT_SETTINGS.get('shop', {}) or {}
     merged = defaults.copy()
@@ -747,6 +868,7 @@ def load_settings(force_reload=False):
         _merge_section('library')
         _merge_section('cheats')
         _merge_section('content_filter')
+        _merge_section('oidc')
 
         env_trust = _read_env_bool('AEROFOIL_TRUST_PROXY_HEADERS')
         if env_trust is None:
@@ -783,6 +905,7 @@ def load_settings(force_reload=False):
         settings['shop'] = _normalize_shop_settings(settings.get('shop'))
         settings['cheats'] = _normalize_cheats_settings(settings.get('cheats'))
         settings['content_filter'] = _normalize_content_filter_settings(settings.get('content_filter'))
+        settings['oidc'] = _normalize_oidc_settings(settings.get('oidc'))
         settings['library']['conversion_staging_dir'] = _normalize_conversion_staging_dir(
             settings['library'].get('conversion_staging_dir')
         )
@@ -810,6 +933,21 @@ def set_security_settings(data):
     with open(CONFIG_FILE, 'w') as yaml_file:
         yaml.dump(settings, yaml_file)
     _invalidate_settings_cache()
+
+
+def set_oidc_settings(data):
+    settings = load_settings(force_reload=True)
+    current = dict(settings.get('oidc') or {})
+    updates = dict(data or {})
+    # The UI receives a masked secret; sending the mask back keeps the stored value.
+    if updates.get('client_secret') == OIDC_SECRET_MASK:
+        updates.pop('client_secret')
+    current.update(updates)
+    settings['oidc'] = _normalize_oidc_settings(current)
+    with open(CONFIG_FILE, 'w') as yaml_file:
+        yaml.dump(settings, yaml_file)
+    _invalidate_settings_cache()
+    return settings['oidc']
 
 
 def set_cheats_settings(data):

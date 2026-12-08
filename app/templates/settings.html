@@ -349,6 +349,15 @@
                         <span class="settings-nav-subtitle">Title information and update versions</span>
                     </span>
                 </a>
+                <a class="nav-link" href="#" data-section="authentication">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" style="vertical-align: -0.125em; margin-right: 0.5rem;">
+                        <path d="M8 1a2 2 0 0 1 2 2v4H6V3a2 2 0 0 1 2-2zm3 6V3a3 3 0 0 0-6 0v4a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z"/>
+                    </svg>
+                    <span class="settings-nav-copy">
+                        <span class="settings-nav-title">Authentication</span>
+                        <span class="settings-nav-subtitle">Single sign-on (OpenID Connect)</span>
+                    </span>
+                </a>
             </nav>
         </div>
         
@@ -682,6 +691,116 @@
                             </div>
                             <button type="button" id="submitMetadataSourcesBtn" class="btn btn-primary" onclick="submitMetadataSourcesSettings()">Save metadata sources</button>
                             <div id="metadataSourcesStatus" class="form-text" role="status" aria-live="polite"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="settings-section d-none" id="section-authentication" data-section="authentication">
+                    <div class="settings-section-header">
+                        <h3 class="mb-1">Authentication</h3>
+                        <div class="settings-section-subtitle">Let users sign in to the web UI through an OpenID Connect provider. Shop clients such as CyberFoil use app passwords created on each user's Profile page.</div>
+                    </div>
+                    <div class="settings-panel activity-section aerofoil-card">
+                        <div class="card-body">
+                            <div id="oidcEnvNotice" class="alert alert-secondary small d-none" role="note"></div>
+                            <div class="form-check form-switch mb-3">
+                                <input class="form-check-input" type="checkbox" id="oidcEnabledCheck" data-oidc-field="enabled">
+                                <label class="form-check-label fw-semibold" for="oidcEnabledCheck">Enable single sign-on</label>
+                            </div>
+
+                            <div class="border rounded p-3 mb-3">
+                                <div class="fw-semibold mb-2">Provider</div>
+                                <div class="row g-3">
+                                    <div class="col-md-8">
+                                        <label for="oidcIssuerInput" class="form-label">Issuer URL</label>
+                                        <div class="input-group">
+                                            <input type="url" class="form-control" id="oidcIssuerInput" data-oidc-field="issuer" placeholder="https://auth.example.com/application/o/aerofoil">
+                                            <button type="button" class="btn btn-outline-secondary" id="oidcTestBtn" onclick="testOidcDiscovery()">Test discovery</button>
+                                        </div>
+                                        <div id="oidcTestStatus" class="form-text" role="status" aria-live="polite"></div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="oidcDisplayNameInput" class="form-label">Button label</label>
+                                        <input type="text" class="form-control" id="oidcDisplayNameInput" data-oidc-field="display_name" maxlength="40" placeholder="SSO">
+                                        <div class="form-text">Shown as "Sign in with &hellip;".</div>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="oidcClientIdInput" class="form-label">Client ID</label>
+                                        <input type="text" class="form-control" id="oidcClientIdInput" data-oidc-field="client_id" autocomplete="off">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="oidcClientSecretInput" class="form-label">Client secret</label>
+                                        <input type="password" class="form-control" id="oidcClientSecretInput" data-oidc-field="client_secret" autocomplete="new-password" placeholder="Leave empty for a public client">
+                                        <div class="form-text">Prefer the <code>AEROFOIL_OIDC_CLIENT_SECRET</code> environment variable.</div>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="oidcScopesInput" class="form-label">Scopes</label>
+                                        <input type="text" class="form-control" id="oidcScopesInput" data-oidc-field="scopes" placeholder="openid profile email">
+                                        <div class="form-text">Add <code>groups</code> if your provider needs it for the groups claim.</div>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="oidcRedirectUriInput" class="form-label">Redirect URI override</label>
+                                        <input type="url" class="form-control" id="oidcRedirectUriInput" data-oidc-field="redirect_uri" placeholder="Optional">
+                                        <div class="form-text">Register this callback with your provider: <code id="oidcCallbackUrl"></code></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="border rounded p-3 mb-3">
+                                <div class="fw-semibold mb-2">Users and permissions</div>
+                                <div class="row g-3">
+                                    <div class="col-md-6">
+                                        <label for="oidcUsernameClaimInput" class="form-label">Username claim</label>
+                                        <input type="text" class="form-control" id="oidcUsernameClaimInput" data-oidc-field="username_claim" placeholder="preferred_username">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="oidcGroupsClaimInput" class="form-label">Groups claim</label>
+                                        <input type="text" class="form-control" id="oidcGroupsClaimInput" data-oidc-field="groups_claim" placeholder="groups">
+                                        <div class="form-text">Dotted paths work, e.g. <code>realm_access.roles</code>.</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="oidcAdminGroupsInput" class="form-label">Admin groups</label>
+                                        <textarea class="form-control" id="oidcAdminGroupsInput" data-oidc-field="admin_groups" data-oidc-list="1" rows="2" placeholder="aerofoil-admins"></textarea>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="oidcShopGroupsInput" class="form-label">Shop groups</label>
+                                        <textarea class="form-control" id="oidcShopGroupsInput" data-oidc-field="shop_groups" data-oidc-list="1" rows="2" placeholder="aerofoil-shop"></textarea>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="oidcBackupGroupsInput" class="form-label">Save sync groups</label>
+                                        <textarea class="form-control" id="oidcBackupGroupsInput" data-oidc-field="backup_groups" data-oidc-list="1" rows="2" placeholder="aerofoil-backup"></textarea>
+                                    </div>
+                                    <div class="col-12 form-text mt-1">One group per line. Mapped permissions are set at every sign-in; a permission with no groups is managed on the Users page. New users get shop access unless shop groups are set.</div>
+                                    <div class="col-md-6">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="oidcAutoProvisionCheck" data-oidc-field="auto_provision">
+                                            <label class="form-check-label" for="oidcAutoProvisionCheck">Create accounts on first sign-in</label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="oidcRequireGroupCheck" data-oidc-field="require_group">
+                                            <label class="form-check-label" for="oidcRequireGroupCheck">Only allow users in a mapped group</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="oidcAllowLocalLoginCheck" data-oidc-field="allow_local_login">
+                                            <label class="form-check-label" for="oidcAllowLocalLoginCheck">Show password login</label>
+                                        </div>
+                                        <div class="form-text ms-4 mt-0 mb-1">When off, local admins can still sign in at <code>/login?local=1</code>.</div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="oidcDisableLocalBasicCheck" data-oidc-field="disable_local_basic_auth">
+                                            <label class="form-check-label" for="oidcDisableLocalBasicCheck">Require app passwords for shop clients</label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="oidcEndSessionCheck" data-oidc-field="end_session">
+                                            <label class="form-check-label" for="oidcEndSessionCheck">Sign out of the provider on logout</label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <button type="button" id="submitOidcSettingsBtn" class="btn btn-primary" onclick="submitOidcSettings()">Save authentication</button>
+                            <div id="oidcSettingsStatus" class="form-text" role="status" aria-live="polite"></div>
                         </div>
                     </div>
                 </div>
@@ -1741,6 +1860,96 @@
             const date = timestamp ? new Date(timestamp) : null;
             const text = date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : 'Unknown';
             $('#' + entry[1]).text('Source updated: ' + text);
+        });
+    }
+
+    function fillOidcSettings(oidc) {
+        oidc = oidc || {};
+        const locked = Array.isArray(oidc.env_locked) ? oidc.env_locked : [];
+        $('[data-oidc-field]').each(function () {
+            const field = $(this).attr('data-oidc-field');
+            const value = oidc[field];
+            if (this.type === 'checkbox') {
+                $(this).prop('checked', !!value);
+            } else if ($(this).attr('data-oidc-list')) {
+                $(this).val(Array.isArray(value) ? value.join('\n') : '');
+            } else {
+                $(this).val(value === undefined || value === null ? '' : String(value));
+            }
+            $(this).prop('disabled', locked.indexOf(field) !== -1);
+        });
+        $('#oidcCallbackUrl').text(oidc.callback_url || '');
+        if (locked.length) {
+            $('#oidcEnvNotice').removeClass('d-none').text('Set by environment variables and read-only here: ' + locked.join(', ') + '.');
+        } else {
+            $('#oidcEnvNotice').addClass('d-none').text('');
+        }
+    }
+
+    function collectOidcSettings() {
+        const data = {};
+        $('[data-oidc-field]').each(function () {
+            if (this.disabled) {
+                return;
+            }
+            const field = $(this).attr('data-oidc-field');
+            if (this.type === 'checkbox') {
+                data[field] = $(this).is(':checked');
+            } else if ($(this).attr('data-oidc-list')) {
+                data[field] = String($(this).val() || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+            } else {
+                data[field] = String($(this).val() || '').trim();
+            }
+        });
+        return data;
+    }
+
+    function submitOidcSettings() {
+        $('#submitOidcSettingsBtn').prop('disabled', true);
+        $('#oidcSettingsStatus').removeClass('text-success text-danger').text('Saving...');
+        $.ajax({
+            url: '/api/settings/oidc',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify(collectOidcSettings()),
+            success: function (result) {
+                if (result && result.oidc) {
+                    fillOidcSettings(result.oidc);
+                }
+                $('#oidcSettingsStatus').addClass('text-success').text('Authentication settings saved.');
+            },
+            error: function (xhr) {
+                const errors = (xhr.responseJSON && Array.isArray(xhr.responseJSON.errors)) ? xhr.responseJSON.errors : [];
+                $('#oidcSettingsStatus').addClass('text-danger').text(errors.length ? errors.join(' ') : 'Could not save authentication settings.');
+            },
+            complete: function () {
+                $('#submitOidcSettingsBtn').prop('disabled', false);
+            }
+        });
+    }
+
+    function testOidcDiscovery() {
+        $('#oidcTestBtn').prop('disabled', true);
+        $('#oidcTestStatus').removeClass('text-success text-danger').text('Contacting provider...');
+        $.ajax({
+            url: '/api/settings/oidc/test',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({ issuer: String($('#oidcIssuerInput').val() || '').trim() }),
+            success: function (result) {
+                if (result && result.success) {
+                    const logout = result.end_session_endpoint ? 'supports provider logout' : 'no provider logout endpoint';
+                    $('#oidcTestStatus').addClass('text-success').text('Discovery OK: ' + result.issuer + ' (' + logout + ').');
+                } else {
+                    $('#oidcTestStatus').addClass('text-danger').text((result && result.error) || 'Discovery failed.');
+                }
+            },
+            error: function () {
+                $('#oidcTestStatus').addClass('text-danger').text('Discovery request failed.');
+            },
+            complete: function () {
+                $('#oidcTestBtn').prop('disabled', false);
+            }
         });
     }
 
@@ -3012,7 +3221,7 @@
     // Handle URL hash for direct navigation
     function handleHashNavigation() {
         const hash = window.location.hash.substring(1);
-        if (['library', 'shop', 'downloads', 'metadata-sources'].includes(hash)) {
+        if (['library', 'shop', 'downloads', 'metadata-sources', 'authentication'].includes(hash)) {
             showSettingsSection(hash);
         } else {
             // Default to library if no hash
@@ -3130,6 +3339,7 @@
             titlesSettings = result['titles'];
             $('#nxVersionsEnabledCheck').prop('checked', !!(result.metadata_sources || {}).nx_versions_enabled);
             fillMetadataSourceStatus(result.metadata_source_status);
+            fillOidcSettings(result.oidc);
 
             // Fill region and language
             setInputVal("selectRegion", titlesSettings['region']);

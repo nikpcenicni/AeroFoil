@@ -2505,12 +2505,17 @@ def create_app():
         logger.warning('SECRET_KEY not set in environment. Generated random key. Set AEROFOIL_SECRET_KEY for production.')
     app.config['SECRET_KEY'] = secret_key
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    # Lax keeps the session cookie on the top-level redirect back from an SSO provider.
+    app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 
     db.init_app(app)
     migrate.init_app(app, db)
     login_manager.init_app(app)
 
+    from app.oidc import oidc_blueprint
     app.register_blueprint(auth_blueprint)
+    app.register_blueprint(oidc_blueprint)
 
     return app
 
@@ -4870,6 +4875,8 @@ def get_settings_api():
     settings.setdefault('downloads', {})
     settings['downloads']['client_capabilities'] = get_supported_download_clients()
     settings['metadata_source_status'] = metadata_sources.get_metadata_source_status()
+    from app import oidc
+    settings['oidc'] = oidc.settings_payload(app_settings)
     return jsonify(settings)
 
 @app.post('/api/settings/content-filter')

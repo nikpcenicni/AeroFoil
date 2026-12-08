@@ -40,7 +40,20 @@
                     </div>
                     <h5 class="card-title">Login</h5>
 
+                    {% if sso_error %}
+                    <div class="alert alert-warning py-2" role="alert">{{ sso_error }}</div>
+                    {% endif %}
 
+                    {% if sso_enabled %}
+                    <a class="btn btn-primary w-100 mb-3" href="{{ url_for('oidc.start', next=request.args.get('next', '')) }}">
+                        <i class="bi bi-box-arrow-in-right"></i> Sign in with {{ sso_display_name }}
+                    </a>
+                    {% endif %}
+
+                    {% if show_local_login is not defined or show_local_login %}
+                    {% if sso_enabled %}
+                    <div class="text-center text-muted small mb-3">or sign in with a password</div>
+                    {% endif %}
                     <form method="POST" action="/login">
                         <div class="mb-3">
                             <label for="exampleInputEmail1" class="form-label">Username</label>
@@ -56,8 +69,9 @@
                             <label class="form-check-label" for="exampleCheck1">Remember me</label>
                         </div>
                         <input type="hidden" name="next" value="{{ request.args.get('next', '') }}" />
-                        <button type="submit" class="btn btn-primary">Login</button>
+                        <button type="submit" class="btn {{ 'btn-outline-secondary' if sso_enabled else 'btn-primary' }}">Login</button>
                     </form>
+                    {% endif %}
                 </div>
             </div>
         </div>
