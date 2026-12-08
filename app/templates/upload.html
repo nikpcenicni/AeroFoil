@@ -107,7 +107,7 @@
             }
             select.empty();
             libraries.forEach(lib => {
-                select.append(`<option value="${lib.id}">${lib.path}</option>`);
+                select.append($('<option>').val(lib.id).text(lib.path));
             });
             if (libraries.length === 1) {
                 select.prop('selectedIndex', 0);
@@ -124,10 +124,13 @@
             return;
         }
         list.removeClass('d-none');
-        const items = Array.from(files).map(file => {
-            return `<div class="upload-file-item"><span>${file.name}</span><span class="text-muted">${formatBytes(file.size)}</span></div>`;
+        list.empty();
+        Array.from(files).forEach(file => {
+            const item = $('<div class="upload-file-item"></div>');
+            item.append($('<span></span>').text(file.name));
+            item.append($('<span class="text-muted"></span>').text(formatBytes(file.size)));
+            list.append(item);
         });
-        list.html(items.join(''));
         const totalBytes = Array.from(files).reduce((sum, file) => sum + file.size, 0);
         const summary = `${files.length} file${files.length === 1 ? '' : 's'} \u2022 ${formatBytes(totalBytes)}`;
         $('#uploadFileSummary').text(summary);

@@ -871,9 +871,12 @@
     }
 
     function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text ?? '';
-        return div.innerHTML;
+        return String(text ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function getLibraryStatusDescriptors(game, options = {}) {
@@ -1331,12 +1334,12 @@
             const row = $(`
                 <tr>
                     <td>
-                        <div class="fw-semibold" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="${escapeHtml(title)}">${title}</div>
-                        <div class="text-muted small">${subtitle}</div>
+                        <div class="fw-semibold" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+                        <div class="text-muted small">${escapeHtml(subtitle)}</div>
                     </td>
                     <td class="text-muted small">${escapeHtml(splitGenres(getGameGenre(game)).join(', ')) || '-'}</td>
-                    <td>${game.app_type}</td>
-                    <td>${versionText}</td>
+                    <td>${escapeHtml(game.app_type || '')}</td>
+                    <td>${escapeHtml(versionText)}</td>
                     <td></td>
                     <td>
                         <button type="button" class="btn btn-outline-light btn-sm"

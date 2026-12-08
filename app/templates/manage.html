@@ -903,7 +903,7 @@
             const select = $('#convertLibrarySelect');
             select.empty().append('<option value="">All libraries</option>');
             libraries.forEach(lib => {
-                select.append(`<option value="${lib.id}">${lib.path}</option>`);
+                select.append($('<option>').val(lib.id).text(lib.path));
             });
         });
     }
