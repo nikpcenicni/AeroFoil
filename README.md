@@ -1,8 +1,6 @@
 # AeroFoil
 
-[![Latest Release](https://img.shields.io/docker/v/luketanti/aerofoil?sort=semver)](https://github.com/luketanti/aerofoil/releases/latest)
-[![Docker Pulls](https://img.shields.io/docker/pulls/luketanti/aerofoil)](https://hub.docker.com/r/luketanti/aerofoil)
-[![Docker Image Size](https://img.shields.io/docker/image-size/luketanti/aerofoil/latest?arch=amd64)](https://hub.docker.com/r/luketanti/aerofoil/tags)
+[![Container image](https://img.shields.io/badge/image-ghcr.io%2Fnikpcenicni%2Faerofoil-2496ED?logo=docker&logoColor=white)](https://github.com/nikpcenicni/AeroFoil/pkgs/container/aerofoil)
 ![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-8A2BE2)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/gGy7hWxJeP)
 
@@ -59,7 +57,7 @@ Running this command will start the remote on port `8465` with the library in `/
       -v /your/config/directory:/app/config \
       -v /your/data/directory:/app/data \
       --name aerofoil \
-      luketanti/aerofoil:latest
+      ghcr.io/nikpcenicni/aerofoil:latest
 
 The remote is now accessible with your computer/server IP and port, i.e. `http://localhost:8465` from the same computer or `http://192.168.1.100:8465` from a device in your network.
 
@@ -78,7 +76,7 @@ version: "3"
 services:
   aerofoil:
     container_name: aerofoil
-    image: luketanti/aerofoil:latest
+    image: ghcr.io/nikpcenicni/aerofoil:latest
     # environment:
     #   # For write permission in config directory
     #   - PUID=1000
@@ -109,6 +107,15 @@ You can then create and start the container with the command (executed in the sa
     docker compose up -d
 
 This is useful if you don't want to remember the `docker run` command and want a persistent, reproducible container configuration.
+
+### Image tags
+
+Images are published to `ghcr.io/nikpcenicni/aerofoil` for `linux/amd64` and `linux/arm64`:
+
+- `latest`: the `master` branch
+- `1.2.3`, `1.2`, `1`: version tags (`v1.2.3`)
+- `dev`: the `dev` and `dev2` branches
+- `sha-<commit>`: a specific build
 
 ### Kubernetes (Helm)
 
@@ -506,7 +513,7 @@ The Shop settings also include login protection controls: temporary IP lockout a
   - `MEDIA_INDEX_TTL_S`: media cache index for icons/banners (use `none`/unset for rebuild-only, `0` to disable caching).
   - `AEROFOIL_TITLES_TOTAL_CACHE_TTL_S` (legacy `OWNFOIL_TITLES_TOTAL_CACHE_TTL_S`): `/api/titles` total-count cache TTL (default: `300`).
   - `AEROFOIL_TITLES_TOTAL_CACHE_MAX_ENTRIES` (legacy `OWNFOIL_TITLES_TOTAL_CACHE_MAX_ENTRIES`): `/api/titles` total-count cache capacity (default: `256`, clamped to `16..4096`).
-- Update the container with `docker pull luketanti/aerofoil:latest` and restart it.
+- Update the container with `docker pull ghcr.io/nikpcenicni/aerofoil:latest` and restart it.
 
 ## Reverse proxy: real client IP (Activity page)
 
@@ -591,7 +598,7 @@ your Docker platform supports LAN broadcast delivery:
 ```yaml
 services:
   aerofoil:
-    image: luketanti/aerofoil:latest
+    image: ghcr.io/nikpcenicni/aerofoil:latest
     network_mode: host
     # Keep your existing environment and volume mappings.
 ```

@@ -10,7 +10,7 @@ services:
     # ports:
     #   - "8465:8465/tcp"
     #   - "8465:8465/udp" # Optional; does not guarantee LAN broadcast delivery.
-    image: luketanti/aerofoil:latest
+    image: ghcr.io/nikpcenicni/aerofoil:latest
     environment:
       # For write permission in config directory
       - PUID=1000

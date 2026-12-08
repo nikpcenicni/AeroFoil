@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   metadata:
@@ -18,23 +19,28 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      image: ${{ steps.meta.outputs.image }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Compute release tags
         id: meta
         run: |
+          # GHCR image names must be lowercase. "latest" follows the default
+          # branch (see docker-image-dev.yml); releases publish version tags.
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/aerofoil"
           version=${GITHUB_REF#refs/tags/v}
           major=${version%%.*}
           remainder=${version#*.}
           minor=$major.${remainder%%.*}
           echo "version=v$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           {
             echo 'tags<<IMAGE_TAGS'
-            echo 'luketanti/aerofoil:latest'
-            echo "luketanti/aerofoil:$version"
-            echo "luketanti/aerofoil:$major"
-            echo "luketanti/aerofoil:$minor"
-            echo "luketanti/aerofoil:sha-${GITHUB_SHA::7}"
+            echo "$image:$version"
+            echo "$image:$major"
+            echo "$image:$minor"
+            echo "$image:sha-${GITHUB_SHA::7}"
             echo IMAGE_TAGS
           } >> "$GITHUB_OUTPUT"
 
@@ -43,8 +49,6 @@ jobs:
     uses: ./.github/workflows/docker-native-build.yml
     with:
       version: ${{ needs.metadata.outputs.version }}
+      image: ${{ needs.metadata.outputs.image }}
       tags: ${{ needs.metadata.outputs.tags }}
       cache_scope: release
-    secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

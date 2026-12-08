@@ -56,7 +56,7 @@ Or create the admin at startup with `admin.enabled`, `admin.username` and `admin
 
 | Value | Default | Description |
 | --- | --- | --- |
-| `image.repository` / `image.tag` | `luketanti/aerofoil` / appVersion | Container image |
+| `image.repository` / `image.tag` | `ghcr.io/nikpcenicni/aerofoil` / appVersion | Container image |
 | `puid` / `pgid` | `1000` | User the app runs as; `0` needs `allowRoot: true` |
 | `admin.enabled` | `false` | Create or update an admin at startup |
 | `oidc.enabled` | `false` | Single sign-on; also set `issuer`, `clientId`, `clientSecret` or `existingSecret` (key `client-secret`). The redirect URI defaults to the ingress host |
@@ -81,7 +81,7 @@ Chart 1.0 replaces the `persistence.volumes` map and fixes the image name. Rende
    | --- | --- |
    | `persistence.volumes.data` (mounted at `/games`) | `persistence.games` (claim stays `<release>-data`) |
    | `persistence.volumes.config` | `persistence.config` (claim stays `<release>-config`) |
-   | `image.repository: a1ex4/aerofoil` | `image.repository: luketanti/aerofoil` |
+   | `image.repository: a1ex4/aerofoil` | `image.repository: ghcr.io/nikpcenicni/aerofoil` |
    | `ingress.annotations."kubernetes.io/ingress.class"` | `ingress.className` |
    | `replicas` | removed; always 1 |
 

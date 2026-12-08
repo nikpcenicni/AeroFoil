@@ -50,8 +50,10 @@ class DockerWorkflowTests(unittest.TestCase):
             'GITHUB_STEP_SUMMARY': (self.root / 'summary').as_posix(),
             'GITHUB_REF': 'refs/tags/v1.2.3', 'GITHUB_REF_NAME': 'dev',
             'GITHUB_SHA': 'abcdef0123456789', 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2',
-            'VALIDATION_ONLY': 'false', 'IMAGE': 'luketanti/aerofoil',
-            'IMAGE_TAGS': 'luketanti/aerofoil:dev\nluketanti/aerofoil:sha-abcdef0',
+            'VALIDATION_ONLY': 'false', 'IMAGE': 'ghcr.io/example-owner/aerofoil',
+            'GITHUB_REPOSITORY_OWNER': 'Example-Owner',
+            'SOURCE_URL': 'https://github.com/Example-Owner/AeroFoil',
+            'IMAGE_TAGS': 'ghcr.io/example-owner/aerofoil:dev\nghcr.io/example-owner/aerofoil:sha-abcdef0',
             'TEST_DOCKER_LOG': (self.root / 'docker-log').as_posix(),
             'TEST_MANIFEST': json.dumps({'manifests': [
                 {'platform': {'os': 'linux', 'architecture': arch}} for arch in ('amd64', 'arm64')
@@ -64,6 +66,16 @@ class DockerWorkflowTests(unittest.TestCase):
         result = run_script(script, self.root, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return (self.root / 'output').read_text()
+
+    def test_builds_log_in_to_ghcr_with_the_workflow_token(self):
+        for job in ('build', 'publish'):
+            login = next(s for s in self.shared['jobs'][job]['steps'] if 'login-action' in s.get('uses', ''))
+            self.assertEqual(login['with']['registry'], 'ghcr.io')
+            self.assertEqual(login['with']['password'], '${{ secrets.GITHUB_TOKEN }}')
+        self.assertEqual(self.shared['permissions']['packages'], 'write')
+        self.assertNotIn('secrets', self.shared['on']['workflow_call'])
+        for caller in ('docker-image.yml', 'docker-image-dev.yml'):
+            self.assertEqual(read_workflow(caller)['permissions']['packages'], 'write')
 
     def test_native_runner_matrix_and_publish_gate(self):
         matrix = self.shared['jobs']['build']['strategy']['matrix']['include']
@@ -78,13 +90,26 @@ class DockerWorkflowTests(unittest.TestCase):
     def test_branch_tags_are_preserved(self):
         output = self.metadata('docker-image-dev.yml')
         self.assertIn('version=v1.2.3-4-gabcdef0-dev', output)
-        self.assertIn('luketanti/aerofoil:dev\nluketanti/aerofoil:sha-abcdef0', output)
+        self.assertIn('image=ghcr.io/example-owner/aerofoil\n', output)
+        self.assertIn('ghcr.io/example-owner/aerofoil:dev\nghcr.io/example-owner/aerofoil:sha-abcdef0', output)
+
+    def test_default_branch_publishes_latest(self):
+        self.env['GITHUB_REF_NAME'] = 'master'
+        output = self.metadata('docker-image-dev.yml')
+        self.assertIn('version=v1.2.3-4-gabcdef0\n', output)
+        self.assertIn('ghcr.io/example-owner/aerofoil:latest\nghcr.io/example-owner/aerofoil:sha-abcdef0', output)
+        self.assertNotIn(':dev', output)
+
+    def test_image_name_is_lowercase_ghcr(self):
+        output = self.metadata('docker-image.yml')
+        self.assertIn('image=ghcr.io/example-owner/aerofoil\n', output)
+        self.assertNotIn('Example-Owner', output)
 
     def test_validation_only_uses_unique_tag(self):
         self.env.update(VALIDATION_ONLY='true', GITHUB_REF_NAME='fixture-branch')
         output = self.metadata('docker-image-dev.yml')
-        self.assertIn('luketanti/aerofoil:validation-123-2', output)
-        self.assertNotIn('luketanti/aerofoil:dev', output)
+        self.assertIn('ghcr.io/example-owner/aerofoil:validation-123-2', output)
+        self.assertNotIn('ghcr.io/example-owner/aerofoil:dev', output)
         self.assertIn('validation', read_workflow('docker-image-dev.yml')['concurrency']['group'])
 
     def test_other_branches_cannot_publish_dev(self):
@@ -94,14 +119,16 @@ class DockerWorkflowTests(unittest.TestCase):
 
     def test_release_tags_are_preserved(self):
         output = self.metadata('docker-image.yml')
-        for tag in ('latest', '1.2.3', '1', '1.2', 'sha-abcdef0'):
-            self.assertIn('luketanti/aerofoil:' + tag + '\n', output)
+        for tag in ('1.2.3', '1', '1.2', 'sha-abcdef0'):
+            self.assertIn('ghcr.io/example-owner/aerofoil:' + tag + '\n', output)
+        # "latest" follows the default branch, so releases do not move it.
+        self.assertNotIn(':latest', output)
 
     def test_prerelease_keeps_major_and_minor_tags(self):
         self.env['GITHUB_REF'] = 'refs/tags/v1.2.3-beta.1'
         output = self.metadata('docker-image.yml')
-        self.assertIn('luketanti/aerofoil:1.2\n', output)
-        self.assertIn('luketanti/aerofoil:1.2.3-beta.1\n', output)
+        self.assertIn('ghcr.io/example-owner/aerofoil:1.2\n', output)
+        self.assertIn('ghcr.io/example-owner/aerofoil:1.2.3-beta.1\n', output)
 
     def publish(self):
         script = self.shared['jobs']['publish']['steps'][-1]['run']
@@ -123,9 +150,10 @@ class DockerWorkflowTests(unittest.TestCase):
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = (self.root / 'docker-log').read_text()
-        self.assertIn('--tag luketanti/aerofoil:dev --tag luketanti/aerofoil:sha-abcdef0', log)
+        self.assertIn('--tag ghcr.io/example-owner/aerofoil:dev --tag ghcr.io/example-owner/aerofoil:sha-abcdef0', log)
+        self.assertIn('--annotation index:org.opencontainers.image.source=https://github.com/Example-Owner/AeroFoil', log)
         for digit in ('a', 'b'):
-            self.assertIn('luketanti/aerofoil@sha256:' + digit * 64, log)
+            self.assertIn('ghcr.io/example-owner/aerofoil@sha256:' + digit * 64, log)
 
     def test_missing_architecture_blocks_publication(self):
         self.digests()

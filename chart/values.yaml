@@ -3,7 +3,7 @@
 # runs as a single replica, and upgrades stop the old pod before starting the new one.
 
 image:
-  repository: luketanti/aerofoil
+  repository: ghcr.io/nikpcenicni/aerofoil
   # Defaults to the chart's appVersion.
   tag: ""
   # "Always" picks up new builds of a moving tag such as "latest".
