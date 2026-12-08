@@ -593,12 +593,30 @@ def _render_motd_template(raw_motd):
     return re.sub(r"\{([a-z_][a-z0-9_]*)\}", lambda m: str(values.get(m.group(1), m.group(0))), text)
 
 
+_MOTD_API_CACHE_TTL_S = 60
+_motd_api_cache_lock = threading.Lock()
+_motd_api_cache = {'url': None, 'at': 0.0, 'values': None}
+
+
 def _resolve_motd_api_variables():
     shop_settings = app_settings.get('shop', {}) if isinstance(app_settings, dict) else {}
     custom_url = str((shop_settings or {}).get('motd_api_url') or '').strip()
-    out = {'api_text': ''}
     if not custom_url:
-        return out
+        return {'api_text': ''}
+    # Shop clients render the MOTD on every request; avoid one outbound call per request.
+    now = time.time()
+    with _motd_api_cache_lock:
+        cached = _motd_api_cache
+        if cached['url'] == custom_url and cached['values'] is not None and now - cached['at'] < _MOTD_API_CACHE_TTL_S:
+            return dict(cached['values'])
+    values = _fetch_motd_api_variables(custom_url)
+    with _motd_api_cache_lock:
+        _motd_api_cache.update({'url': custom_url, 'at': now, 'values': dict(values)})
+    return values
+
+
+def _fetch_motd_api_variables(custom_url):
+    out = {'api_text': ''}
     try:
         resp = requests.get(custom_url, timeout=3, headers={'User-Agent': 'AeroFoil-MOTD/1.0'})
         if resp.status_code >= 400:
