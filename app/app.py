@@ -541,9 +541,9 @@ def _resolve_motd_username():
     except Exception:
         pass
     try:
-        auth = request.authorization
-        if auth and auth.username:
-            return str(app_passwords.owner_username_for_login(auth.username) or '').strip()
+        verified = verified_basic_auth_user()
+        if verified is not None:
+            return str(getattr(verified, 'user', '') or '').strip()
     except Exception:
         pass
     return ''
@@ -2696,10 +2696,10 @@ def _get_request_user():
             return current_user.user
     except Exception:
         return None
-    auth = request.authorization
-    if auth and auth.username:
-        # App-password login names act for their owner account.
-        return app_passwords.owner_username_for_login(auth.username)
+    # Only identities whose credentials were verified in this request count.
+    verified = verified_basic_auth_user() or getattr(g, 'save_sync_user', None)
+    if verified is not None:
+        return getattr(verified, 'user', None)
     return None
 
 
@@ -3780,6 +3780,13 @@ def tinfoil_access(f):
             if hauth_success is False:
                 return tinfoil_error(error)
         
+        # A public shop needs no login, but verify credentials a client does send
+        # so per-user limits (age rating, cheat access) still apply.
+        if app_settings['shop']['public'] and auth_success is None and request.authorization is not None:
+            auth_success, auth_error, _ = basic_auth(request)
+            if not auth_success:
+                return tinfoil_error(auth_error)
+
         # Now checking auth if shop is private
         if not app_settings['shop']['public']:
             # Shop is private
@@ -3792,8 +3799,8 @@ def tinfoil_access(f):
                 # If the account is frozen, return safe empty responses so clients can display the MOTD.
                 try:
                     if is_shop_client and request.path in ('/', '/api/shop/sections', '/api/frozen/notice'):
-                        username = _get_request_user()
-                        frozen_user = User.query.filter_by(user=username).first() if username else None
+                        # Only reveal the freeze message after the password was verified.
+                        frozen_user = basic_auth_frozen_user()
                         if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
                             message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
                             if request.path == '/api/shop/sections':
@@ -3849,8 +3856,7 @@ def tinfoil_access(f):
             if current_user.is_authenticated:
                 frozen_user = current_user
             else:
-                username = _get_request_user()
-                frozen_user = User.query.filter_by(user=username).first() if username else None
+                frozen_user = verified_basic_auth_user()
             if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
                 message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
 
@@ -4111,8 +4117,7 @@ def index():
         if current_user.is_authenticated:
             frozen_user = current_user
         else:
-            username = _get_request_user()
-            frozen_user = User.query.filter_by(user=username).first() if username else None
+            frozen_user = verified_basic_auth_user()
 
         if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):
             message = (getattr(frozen_user, 'frozen_message', None) or '').strip() or 'Account is frozen.'

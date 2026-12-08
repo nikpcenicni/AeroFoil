@@ -133,6 +133,7 @@ class ShopTinfoilPayloadTests(unittest.TestCase):
                 patch('app.app._maybe_sync_request_settings', return_value=None),
                 patch('app.app.app_settings', {'shop': shop_settings}),
                 patch('app.app.basic_auth', return_value=(False, 'Account frozen by admin.', False)),
+                patch('app.app.basic_auth_frozen_user', return_value=frozen_user),
                 patch('app.app.User', fake_user_model),
             ):
                 response = protected_endpoint()
@@ -142,6 +143,40 @@ class ShopTinfoilPayloadTests(unittest.TestCase):
             'error': 'Account frozen by admin.',
             'files': [{'url': '/api/frozen/notice#frozen.txt', 'size': 1}],
         })
+
+    def test_frozen_message_is_hidden_when_password_is_wrong(self):
+        shop_settings = dict(self.base_shop_settings)
+        shop_settings['public'] = False
+        shop_settings['encrypt'] = False
+        frozen_user = SimpleNamespace(frozen=True, frozen_message='Private freeze reason.')
+        fake_user_model = SimpleNamespace(
+            query=SimpleNamespace(
+                filter_by=lambda **kwargs: SimpleNamespace(first=lambda: frozen_user)
+            )
+        )
+
+        @tinfoil_access
+        def protected_endpoint():
+            return 'unreachable'
+
+        with flask_app.test_request_context(
+            '/',
+            method='GET',
+            headers={
+                'Authorization': 'Basic ZXhhbXBsZS11c2VyOndyb25nLXBhc3N3b3Jk',
+                'User-Agent': 'Tinfoil/1.0',
+            },
+        ):
+            with (
+                patch('app.app._maybe_sync_request_settings', return_value=None),
+                patch('app.app.app_settings', {'shop': shop_settings}),
+                patch('app.app.basic_auth', return_value=(False, 'Invalid username or password.', False)),
+                patch('app.app.basic_auth_frozen_user', return_value=None),
+                patch('app.app.User', fake_user_model),
+            ):
+                response = protected_endpoint()
+
+        self.assertNotIn('Private freeze reason.', response.get_data(as_text=True))
 
 
 if __name__ == '__main__':

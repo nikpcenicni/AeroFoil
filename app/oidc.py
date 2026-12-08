@@ -25,6 +25,7 @@ from app.auth import (
     _trust_proxy_headers,
     access_required,
     admin_account_created,
+    safe_next_url as _auth_safe_next_url,
 )
 from app.db import db, User, utc_now
 from app.settings import (
@@ -122,15 +123,8 @@ def reset_client_cache():
 
 # --- URLs -------------------------------------------------------------------
 
-def safe_next_url(value):
-    """Only allow same-origin relative paths as post-login targets."""
-    text = str(value or '').strip()
-    if not text.startswith('/') or text.startswith('//') or '\\' in text:
-        return '/'
-    parsed = urlparse(text)
-    if parsed.scheme or parsed.netloc:
-        return '/'
-    return text
+# Kept as a module attribute for callers and tests that use oidc.safe_next_url.
+safe_next_url = _auth_safe_next_url
 
 
 def external_base_url(settings=None):

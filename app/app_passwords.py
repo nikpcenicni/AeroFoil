@@ -12,8 +12,6 @@ import logging
 import re
 import secrets
 
-from flask import g, has_request_context
-
 from app.db import db, AppPasswords, User, utc_now
 
 logger = logging.getLogger('main')
@@ -296,30 +294,3 @@ def record_use(credential, remote_addr=None, now=None):
         db.session.rollback()
         logger.warning('Failed to record app password use: %s', exc)
         return False
-
-
-def owner_username_for_login(login_name):
-    """Map a Basic-auth username to the account it acts for.
-
-    Login names never collide with usernames, so a real username maps to itself
-    and an app-password login name maps to its owner. Cached per request.
-    """
-    name = str(login_name or '').strip()
-    if not name:
-        return None
-    cache = None
-    if has_request_context():
-        cache = g.setdefault('_app_password_owner_cache', {})
-        if name in cache:
-            return cache[name]
-    resolved = name
-    try:
-        if User.query.filter_by(user=name).first() is None:
-            credential = find_by_login_name(name)
-            if credential is not None and credential.user is not None:
-                resolved = credential.user.user
-    except Exception:
-        resolved = name
-    if cache is not None:
-        cache[name] = resolved
-    return resolved

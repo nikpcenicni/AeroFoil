@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, redirect, url_for, request, jsonify
+from flask import Blueprint, render_template, redirect, url_for, request, jsonify, g, has_request_context
 from flask_login import login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
@@ -29,6 +29,18 @@ _AUTH_FAILURE_BURST_WINDOW_S = 1.5
 _admin_exists_cache_lock = threading.Lock()
 _admin_exists_cache = {'value': None, 'ts': 0.0}
 _ADMIN_EXISTS_CACHE_TTL_S = 30
+
+
+def safe_next_url(value):
+    """Only allow same-origin relative paths as post-login targets."""
+    from urllib.parse import urlparse
+    text = str(value or '').strip()
+    if not text.startswith('/') or text.startswith('//') or '\\' in text:
+        return '/'
+    parsed = urlparse(text)
+    if parsed.scheme or parsed.netloc:
+        return '/'
+    return text
 
 
 def _invalidate_admin_exists_cache():
@@ -628,6 +640,35 @@ def roles_required(roles: list, require_all=False):
 
     return _roles_required
 
+# One message for unknown users and wrong passwords so shop clients cannot enumerate accounts.
+GENERIC_CREDENTIALS_ERROR = 'Invalid username or password.'
+
+
+def _remember_basic_auth_result(result):
+    try:
+        if has_request_context():
+            g._basic_auth_result = result
+    except Exception:
+        pass
+    return result
+
+
+def verified_basic_auth_user():
+    """The account whose Basic credentials were verified in this request, or None."""
+    result = g.get('_basic_auth_result') if has_request_context() else None
+    if result and result.get('ok'):
+        return result.get('user')
+    return None
+
+
+def basic_auth_frozen_user():
+    """The account whose password was correct but which is frozen, or None."""
+    result = g.get('_basic_auth_result') if has_request_context() else None
+    if result and result.get('reason') == 'frozen':
+        return result.get('user')
+    return None
+
+
 def _auth_result(ok=False, user=None, credential=None, error='', status=401, reason=''):
     return {
         'ok': bool(ok),
@@ -663,7 +704,7 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
         owner = credential.user
         if not app_passwords.verify_secret(credential, password):
             return _auth_result(credential=credential, user=owner, status=401, reason='bad_password',
-                                error=f'Incorrect password for user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
         if credential.revoked_at is not None:
             return _auth_result(credential=credential, user=owner, status=401, reason='revoked',
                                 error='This app password has been revoked.')
@@ -672,14 +713,14 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
                                 error='This app password has expired.')
         if owner is None:
             return _auth_result(credential=credential, status=401, reason='unknown_user',
-                                error=f'Unknown user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
         user = owner
     else:
         user = User.query.filter_by(user=username).first()
         if user is None:
             # Constant-ish time for unknown names; the result is ignored.
             app_passwords.verify_secret(None, password)
-            return _auth_result(status=401, reason='unknown_user', error=f'Unknown user "{username}".')
+            return _auth_result(status=401, reason='unknown_user', error=GENERIC_CREDENTIALS_ERROR)
         if str(getattr(user, 'auth_source', 'local') or 'local') != 'local':
             return _auth_result(user=user, status=401, reason='local_disabled',
                                 error='This account signs in with single sign-on. Use an app password.')
@@ -688,7 +729,7 @@ def authenticate_basic_credentials(username, password, required_scope='shop'):
                                 error='Account passwords are disabled for shop clients. Use an app password.')
         if not check_password_hash(user.password, password):
             return _auth_result(user=user, status=401, reason='bad_password',
-                                error=f'Incorrect password for user "{username}".')
+                                error=GENERIC_CREDENTIALS_ERROR)
 
     if getattr(user, 'frozen', False):
         message = (getattr(user, 'frozen_message', None) or '').strip()
@@ -767,7 +808,9 @@ def authenticate_basic_request(request, required_scope='shop', event_prefix='sho
 
 
 def basic_auth(request):
-    result = authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth')
+    result = _remember_basic_auth_result(
+        authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth')
+    )
     return result['ok'], ('' if result['ok'] else result['error']), result['is_admin']
 
 auth_blueprint = Blueprint('auth', __name__)
@@ -857,9 +900,9 @@ def init_users(app):
 @auth_blueprint.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-        next_url = request.args.get('next', '')
+        next_url = safe_next_url(request.args.get('next', ''))
         if current_user.is_authenticated:
-            return redirect(next_url if len(next_url) else '/')
+            return redirect(next_url)
         if not admin_account_created():
             app_settings = {}
             try:
@@ -878,7 +921,7 @@ def login():
     username = request.form.get('user')
     password = request.form.get('password')
     remember = bool(request.form.get('remember'))
-    next_url = request.form.get('next', '')
+    next_url = safe_next_url(request.form.get('next', ''))
     settings = {}
     try:
         settings = load_settings()
@@ -942,7 +985,7 @@ def login():
     login_user(user, remember=remember)
     _log_login_event('login_success', username=username, ok=True, status_code=200, window_s=0)
 
-    return redirect(next_url if len(next_url) else '/')
+    return redirect(next_url)
 
 @auth_blueprint.route('/profile')
 @login_required
