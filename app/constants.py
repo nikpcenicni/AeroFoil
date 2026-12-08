@@ -43,8 +43,19 @@ AEROFOIL_DB = 'sqlite:///' + DB_FILE
 # Backward-compatible alias for older imports.
 OWNFOIL_DB = AEROFOIL_DB
 
-# Base URL for documentation links shown in the web UI.
-DOCS_BASE_URL = 'https://github.com/luketanti/aerofoil/blob/master/docs'
+# Base URL for documentation links shown in the web UI. Images set
+# AEROFOIL_DOCS_BASE_URL at build time so a fork's images link to the fork's docs.
+DEFAULT_DOCS_BASE_URL = 'https://github.com/luketanti/aerofoil/blob/master/docs'
+
+
+def resolve_docs_base_url(value=None):
+    text = str(value if value is not None else os.environ.get('AEROFOIL_DOCS_BASE_URL', '')).strip().rstrip('/')
+    if text.startswith(('https://', 'http://')) and ' ' not in text:
+        return text
+    return DEFAULT_DOCS_BASE_URL
+
+
+DOCS_BASE_URL = resolve_docs_base_url()
 
 DEFAULT_SETTINGS = {
     "metadata_sources": {

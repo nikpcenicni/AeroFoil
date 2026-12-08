@@ -61,5 +61,9 @@ RUN sed -i 's/\r$//' /app/run.sh \
 # Commit-specific version metadata must not invalidate dependency layers.
 ARG AEROFOIL_VERSION
 ENV AEROFOIL_VERSION="${AEROFOIL_VERSION}"
+# Where the web UI's documentation links point, e.g.
+# https://github.com/<owner>/<repo>/blob/<branch>/docs. Empty = upstream docs.
+ARG AEROFOIL_DOCS_BASE_URL=""
+ENV AEROFOIL_DOCS_BASE_URL="${AEROFOIL_DOCS_BASE_URL}"
 
 ENTRYPOINT ["/app/run.sh"]

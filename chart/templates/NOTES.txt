@@ -27,5 +27,5 @@ security.trustProxyHeaders=true so lockouts and logs see real client addresses.
 {{- end }}
 
 Shop clients such as CyberFoil connect to the same URL. See
-https://github.com/luketanti/aerofoil/blob/master/docs/internet-exposure.md
+{{ .Values.docsBaseUrl | default "https://github.com/luketanti/aerofoil/blob/master/docs" | trimSuffix "/" }}/internet-exposure.md
 before exposing AeroFoil to the internet.

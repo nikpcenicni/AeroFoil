@@ -6,23 +6,28 @@ on:
       version:
         required: true
         type: string
+      image:
+        description: Image name without tag, e.g. ghcr.io/<owner>/aerofoil
+        required: true
+        type: string
       tags:
         required: true
         type: string
       cache_scope:
         required: true
         type: string
-    secrets:
-      DOCKERHUB_USERNAME:
-        required: true
-      DOCKERHUB_TOKEN:
-        required: true
 
 permissions:
   contents: read
+  packages: write
 
 env:
-  IMAGE: luketanti/aerofoil
+  IMAGE: ${{ inputs.image }}
+  # Links the GHCR package to this repository.
+  SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+  # Documentation links in the web UI point at the repository that built the
+  # image, so images built from a fork link to the fork's docs.
+  DOCS_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch || 'master' }}/docs
 
 jobs:
   build:
@@ -53,11 +58,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Log in to Docker Hub
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4.6.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push by digest
         id: build
@@ -68,6 +74,10 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             AEROFOIL_VERSION=${{ inputs.version }}
+            AEROFOIL_DOCS_BASE_URL=${{ env.DOCS_BASE_URL }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.version=${{ inputs.version }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ inputs.cache_scope }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ inputs.cache_scope }}-${{ matrix.arch }}
@@ -79,14 +89,16 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
           EXPECTED_ARCH: ${{ matrix.arch }}
           EXPECTED_VERSION: ${{ inputs.version }}
+          EXPECTED_DOCS_BASE_URL: ${{ env.DOCS_BASE_URL }}
         run: |
           docker run --rm --entrypoint python \
-            -e EXPECTED_ARCH -e EXPECTED_VERSION "$IMAGE@$DIGEST" -c '
+            -e EXPECTED_ARCH -e EXPECTED_VERSION -e EXPECTED_DOCS_BASE_URL "$IMAGE@$DIGEST" -c '
           import os, platform, stat
           import flask, sqlalchemy, zstandard
           expected_machine = {"amd64": "x86_64", "arm64": "aarch64"}[os.environ["EXPECTED_ARCH"]]
           assert platform.machine() == expected_machine, platform.machine()
           assert os.environ["AEROFOIL_VERSION"] == os.environ["EXPECTED_VERSION"]
+          assert os.environ["AEROFOIL_DOCS_BASE_URL"] == os.environ["EXPECTED_DOCS_BASE_URL"]
           assert os.stat("/app/run.sh").st_mode & stat.S_IXUSR
           print("Container architecture, version, dependencies, and entrypoint verified")'
 
@@ -123,11 +135,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Log in to Docker Hub
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4.6.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish and verify multi-platform image
         env:
@@ -146,7 +159,9 @@ jobs:
             tag_args+=(--tag "$tag")
           done <<< "$IMAGE_TAGS"
           [[ ${#tag_args[@]} -gt 0 ]]
-          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$SOURCE_URL" \
+            "${tag_args[@]}" "${sources[@]}"
           docker buildx imagetools inspect "${tag_args[1]}" --raw > "$RUNNER_TEMP/manifest.json"
           python - "$RUNNER_TEMP/manifest.json" <<'PY'
           import json, sys

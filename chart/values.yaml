@@ -3,7 +3,7 @@
 # runs as a single replica, and upgrades stop the old pod before starting the new one.
 
 image:
-  repository: luketanti/aerofoil
+  repository: ghcr.io/nikpcenicni/aerofoil
   # Defaults to the chart's appVersion.
   tag: ""
   # "Always" picks up new builds of a moving tag such as "latest".
@@ -67,6 +67,11 @@ security:
   csrfTrustedOrigins: []
   # Per-user save backup storage limit in MiB (0 = unlimited).
   saveSyncQuotaMb: 10240
+
+# Where documentation links in the web UI point, for example
+# https://github.com/<owner>/<repo>/blob/<branch>/docs. Empty keeps the value
+# baked into the image (images built by this repository's CI link to it).
+docsBaseUrl: ""
 
 # Extra environment variables, for example AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE.
 extraEnv: []
