@@ -1,0 +1,37 @@
+name: Helm chart
+
+on:
+  pull_request:
+    paths:
+      - 'chart/**'
+      - '.github/workflows/helm-chart.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'chart/**'
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - name: Lint
+        run: |
+          helm lint chart
+          helm lint chart -f chart/ci/full-values.yaml
+      - name: Render
+        run: |
+          helm template aerofoil chart > /dev/null
+          helm template aerofoil chart -f chart/ci/full-values.yaml > /dev/null
+      - name: Reject chart 0.1.x values
+        run: |
+          if helm template aerofoil chart --set persistence.volumes.data.size=1Gi > /dev/null 2>&1; then
+            echo "Old persistence.volumes values should fail to render" >&2
+            exit 1
+          fi

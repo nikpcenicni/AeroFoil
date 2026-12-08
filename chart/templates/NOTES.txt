@@ -1,0 +1,31 @@
+AeroFoil is starting. The first start downloads TitleDB and can take a few minutes.
+
+{{- if .Values.ingress.enabled }}
+
+Open: {{ include "aerofoil.ingressOrigin" . }}
+{{- else }}
+
+Open it locally with:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "aerofoil.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+then browse to http://localhost:{{ .Values.service.port }}
+{{- end }}
+
+{{- if .Values.admin.enabled }}
+
+Sign in with the admin account from {{ .Values.admin.existingSecret | default (printf "the %s-admin Secret" (include "aerofoil.fullname" .)) }}.
+{{- else }}
+
+Create the first admin on the Users page. It asks for a one-time setup token:
+  kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "aerofoil.fullname" . }} -- cat /app/config/setup-token.txt
+{{- end }}
+
+{{- if and .Values.ingress.enabled (not .Values.security.trustProxyHeaders) }}
+
+Behind the ingress every client appears to come from the ingress controller.
+Set security.trustedProxies to the controller's pod network and
+security.trustProxyHeaders=true so lockouts and logs see real client addresses.
+{{- end }}
+
+Shop clients such as CyberFoil connect to the same URL. See
+https://github.com/luketanti/aerofoil/blob/master/docs/internet-exposure.md
+before exposing AeroFoil to the internet.

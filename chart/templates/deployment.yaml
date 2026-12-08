@@ -1,0 +1,205 @@
+{{- $fullname := include "aerofoil.fullname" . -}}
+{{- $origin := include "aerofoil.ingressOrigin" . -}}
+{{- $csrfOrigins := .Values.security.csrfTrustedOrigins -}}
+{{- if $origin }}{{ $csrfOrigins = prepend $csrfOrigins $origin }}{{ end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "aerofoil.labels" . | nindent 4 }}
+spec:
+  # SQLite and in-memory state: one pod, and the old pod stops before the new
+  # one starts so ReadWriteOnce volumes can move between nodes.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "aerofoil.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aerofoil.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Restart the pod when credentials or settings passed as env change.
+        checksum/env: {{ toJson (dict "admin" .Values.admin "oidc" .Values.oidc "security" .Values.security "extraEnv" .Values.extraEnv) | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: aerofoil
+          image: "{{ .Values.image.repository }}:{{ include "aerofoil.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8465
+              protocol: TCP
+          env:
+            - name: PUID
+              value: {{ int64 .Values.puid | quote }}
+            - name: PGID
+              value: {{ int64 .Values.pgid | quote }}
+            {{- if .Values.allowRoot }}
+            - name: AEROFOIL_ALLOW_ROOT
+              value: "true"
+            {{- end }}
+            - name: AEROFOIL_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aerofoil.secretName" . }}
+                  key: {{ .Values.secretKey.secretKeyRef }}
+            {{- if .Values.admin.enabled }}
+            - name: USER_ADMIN_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingSecret | default (printf "%s-admin" $fullname) }}
+                  key: username
+            - name: USER_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingSecret | default (printf "%s-admin" $fullname) }}
+                  key: password
+            {{- end }}
+            {{- if .Values.oidc.enabled }}
+            - name: AEROFOIL_OIDC_ENABLED
+              value: "true"
+            - name: AEROFOIL_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: AEROFOIL_OIDC_CLIENT_ID
+              value: {{ .Values.oidc.clientId | quote }}
+            {{- if or .Values.oidc.existingSecret .Values.oidc.clientSecret }}
+            - name: AEROFOIL_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.existingSecret | default (printf "%s-oidc" $fullname) }}
+                  key: client-secret
+            {{- end }}
+            {{- with .Values.oidc.displayName }}
+            - name: AEROFOIL_OIDC_DISPLAY_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.scopes }}
+            - name: AEROFOIL_OIDC_SCOPES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $redirect := .Values.oidc.redirectUri | default (ternary (printf "%s/login/oidc/callback" $origin) "" (ne $origin "")) }}
+            {{- with $redirect }}
+            - name: AEROFOIL_OIDC_REDIRECT_URI
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.security.trustedProxies }}
+            - name: AEROFOIL_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: AEROFOIL_TRUST_PROXY_HEADERS
+              value: {{ .Values.security.trustProxyHeaders | quote }}
+            {{- if gt (int .Values.security.hstsMaxAge) 0 }}
+            - name: AEROFOIL_HSTS_MAX_AGE
+              value: {{ int64 .Values.security.hstsMaxAge | quote }}
+            {{- end }}
+            {{- if .Values.security.secureCookies }}
+            - name: AEROFOIL_SECURE_COOKIES
+              value: "true"
+            {{- end }}
+            {{- with $csrfOrigins }}
+            - name: AEROFOIL_CSRF_TRUSTED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: AEROFOIL_SAVE_SYNC_QUOTA_MB
+              value: {{ int64 .Values.security.saveSyncQuotaMb | quote }}
+            {{- if .Values.persistence.conversionTmp.enabled }}
+            - name: AEROFOIL_CONVERSION_STAGING_ENABLED
+              value: "true"
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            {{- range $key := list "games" "config" "data" "conversionTmp" }}
+            {{- $vol := index $.Values.persistence $key }}
+            {{- if or $vol.enabled (ne $key "conversionTmp") }}
+            - name: {{ $key | kebabcase }}
+              mountPath: {{ $vol.mountPath }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- range $key := list "games" "config" "data" "conversionTmp" }}
+        {{- $vol := index $.Values.persistence $key }}
+        {{- if $vol.enabled }}
+        - name: {{ $key | kebabcase }}
+          {{- if $vol.hostPath }}
+          hostPath:
+            path: {{ $vol.hostPath }}
+            type: DirectoryOrCreate
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ include "aerofoil.claimName" (list $ $key $vol) }}
+          {{- end }}
+        {{- else if ne $key "conversionTmp" }}
+        - name: {{ $key | kebabcase }}
+          emptyDir: {}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

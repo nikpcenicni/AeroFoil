@@ -1,9 +1,17 @@
 apiVersion: v2
-appVersion: "1.0.0"
-description: aerofoil
 name: aerofoil
-version: 0.1.0
-source: https://github.com/a1ex4/aerofoil
-
-
-
+description: Self-hosted Nintendo Switch library manager and shop server for Tinfoil, CyberFoil and Sphaira
+type: application
+# Chart version. Bump on every chart change.
+version: 1.0.0
+# Default image tag when image.tag is empty.
+appVersion: "latest"
+kubeVersion: ">=1.23.0-0"
+home: https://github.com/luketanti/aerofoil
+sources:
+  - https://github.com/luketanti/aerofoil
+keywords:
+  - nintendo-switch
+  - tinfoil
+  - cyberfoil
+  - game-library

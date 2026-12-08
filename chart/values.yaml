@@ -1,47 +1,216 @@
-replicas: 1
+# Default values for the AeroFoil chart.
+# AeroFoil keeps its database in SQLite and some state in memory, so it always
+# runs as a single replica with the Recreate strategy.
 
-image: 
-  repository: a1ex4/aerofoil
-  tag: latest
+image:
+  repository: luketanti/aerofoil
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # "Always" picks up new builds of a moving tag such as "latest".
+  pullPolicy: Always
+
+imagePullSecrets: []
+nameOverride: ""
+# Defaults to the release name.
+fullnameOverride: ""
+
+# User and group the app runs as inside the container (see docker/run.sh).
+# 0 (root) is refused by the image unless allowRoot is true.
+puid: 1000
+pgid: 1000
+allowRoot: false
+
+# Flask secret key that signs sessions. Generated once and kept across upgrades
+# unless existingSecret is set. Changing it signs everyone out.
+secretKey:
+  # Name of an existing Secret holding the key.
+  existingSecret: ""
+  # Key inside that Secret.
+  secretKeyRef: secret-key
+
+# Optional admin account created or updated at startup. Without it, create the
+# first admin in the web UI using the setup token from the pod log.
+admin:
+  enabled: false
+  username: admin
+  # Set a password here or point existingSecret at a Secret with "username"
+  # and "password" keys. Must be at least 8 characters.
+  password: ""
+  existingSecret: ""
+
+# Single sign-on (OpenID Connect) for the web UI. See docs/authentication.
+oidc:
+  enabled: false
+  issuer: ""
+  clientId: ""
+  # Client secret; prefer existingSecret (key "client-secret").
+  clientSecret: ""
+  existingSecret: ""
+  displayName: ""
+  scopes: ""
+  # Exact callback URL. Defaults to https://<ingress host>/login/oidc/callback
+  # when the ingress is enabled.
+  redirectUri: ""
+
+security:
+  # Trust X-Forwarded-For / X-Forwarded-Proto from these addresses. Set this to
+  # your ingress controller's pod network (for example 10.42.0.0/16 on k3s or
+  # 10.244.0.0/16 on kind) so lockouts and logs see real client addresses.
+  trustedProxies: []
+  trustProxyHeaders: false
+  # Send Strict-Transport-Security on HTTPS responses (seconds, 0 = off).
+  hstsMaxAge: 0
+  # Always mark cookies Secure.
+  secureCookies: false
+  # Extra origins allowed to send state-changing requests. The ingress origin
+  # is added automatically.
+  csrfTrustedOrigins: []
+  # Per-user save backup storage limit in MiB (0 = unlimited).
+  saveSyncQuotaMb: 10240
+
+# Extra environment variables, for example AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE.
+extraEnv: []
+#  - name: LOG_LEVEL
+#    value: DEBUG
+extraEnvFrom: []
 
 service:
   type: ClusterIP
-  ports:
-   name: web
-   protocol: TCP
-   port: 8465
-   targetPort: 8465
-
-command: ["/app/run.sh"]
-  
-resources:
-  limits:
-    memory: 1Gi
-    cpu: 200m
-  requests:
-    memory: 512Mi
-    cpu: 200m
-
-persistence:
-  enabled: true
-  volumes:
-    data:
-      storageClass: nfs
-      mountPath: /games
-      size: 1500Gi
-    config:
-      storageClass: nfs
-      mountPath: /app/config
-      size: 10Gi
+  port: 8465
+  annotations: {}
+  # Only used when type is NodePort.
+  nodePort: null
 
 ingress:
-  enabled: true
-  tls: true
-  host: aerofoil.example.org
+  enabled: false
+  className: ""
+  host: aerofoil.example.com
+  path: /
+  tls:
+    enabled: true
+    # Defaults to <host with dots replaced>-tls.
+    secretName: ""
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt
-    nginx.ingress.kubernetes.io/proxy-body-size: 15G
-    kubernetes.io/ingress.class: nginx
+    # ingress-nginx defaults to a 1 MiB body limit and 60 s timeouts, which
+    # break uploads (sent in 32 MiB chunks) and long game downloads. Other
+    # controllers ignore these annotations.
+    nginx.ingress.kubernetes.io/proxy-body-size: "1100m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    # cert-manager.io/cluster-issuer: letsencrypt
 
+# Each volume is a PersistentVolumeClaim by default. Set existingClaim to use a
+# claim you manage, hostPath to mount a node directory, or enabled: false for
+# an emptyDir that is lost when the pod restarts.
+# Claims created by the chart are kept when the release is uninstalled.
+persistence:
+  # Game library. The claim is named <release>-data for compatibility with
+  # earlier chart versions.
+  games:
+    enabled: true
+    mountPath: /games
+    existingClaim: ""
+    hostPath: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 500Gi
+    annotations: {}
+  # settings.yaml, the SQLite database and keys.
+  config:
+    enabled: true
+    mountPath: /app/config
+    existingClaim: ""
+    hostPath: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+    annotations: {}
+  # TitleDB, caches, cheats and save backups.
+  data:
+    enabled: true
+    mountPath: /app/data
+    existingClaim: ""
+    hostPath: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 20Gi
+    annotations: {}
+  # Optional fast scratch space for NSP/XCI conversion. When enabled, the chart
+  # sets AEROFOIL_CONVERSION_STAGING_ENABLED.
+  conversionTmp:
+    enabled: false
+    mountPath: /app/conversion-tmp
+    existingClaim: ""
+    hostPath: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 100Gi
+    annotations: {}
 
+extraVolumes: []
+extraVolumeMounts: []
 
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+# The container starts as root so docker/run.sh can create the runtime user and
+# fix volume ownership, then drops to puid/pgid. These capabilities are what
+# that start-up needs; everything else is dropped.
+securityContext:
+  capabilities:
+    drop:
+      - ALL
+    add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      # Images that start with sudo (before setpriv) log an audit warning without it.
+      - AUDIT_WRITE
+  # With images that start with setpriv you can also set
+  # allowPrivilegeEscalation: false.
+  seccompProfile:
+    type: RuntimeDefault
+podSecurityContext: {}
+
+# First start downloads TitleDB before the web server listens, which can take
+# several minutes on slow links.
+startupProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 10
+  failureThreshold: 90
+livenessProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 5
+readinessProbe:
+  httpGet:
+    path: /login
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+# LAN discovery uses UDP broadcast and only works with the host network.
+hostNetwork: false
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+terminationGracePeriodSeconds: 30

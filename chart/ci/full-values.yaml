@@ -1,0 +1,9 @@
+admin: {enabled: true, username: example-admin, password: example-admin-pass}
+oidc: {enabled: true, issuer: https://auth.example.com/realms/example, clientId: aerofoil, clientSecret: example-client-secret, displayName: Example SSO}
+security: {trustedProxies: [10.244.0.0/16], trustProxyHeaders: true, hstsMaxAge: 31536000, csrfTrustedOrigins: [https://alt.example.com]}
+ingress: {enabled: true, className: nginx, host: aerofoil.example.com, annotations: {cert-manager.io/cluster-issuer: letsencrypt}}
+persistence:
+  games: {hostPath: /srv/games}
+  conversionTmp: {enabled: true, storageClass: fast}
+  data: {existingClaim: my-appdata}
+extraEnv: [{name: LOG_LEVEL, value: DEBUG}]
