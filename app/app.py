@@ -1777,8 +1777,11 @@ def api_success(data=None, message=None):
 MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100MB for keys.txt files
 MAX_LIBRARY_UPLOAD_SIZE = 64 * 1024 * 1024 * 1024  # 64GB for game files
 MAX_SAVE_UPLOAD_SIZE = 4 * 1024 * 1024 * 1024  # 4GB for save archives
-# Leave room for multipart form overhead beyond the file payload itself.
-DEFAULT_WSGI_MAX_REQUEST_BODY_SIZE = MAX_LIBRARY_UPLOAD_SIZE + (128 * 1024 * 1024)
+# Waitress buffers a whole request body to disk before any auth check runs, so keep
+# the default small. The web uploader sends game files in chunks; raise
+# AEROFOIL_WSGI_MAX_REQUEST_BODY_SIZE only if a client must send larger single requests
+# (for example save archives over 1 GiB).
+DEFAULT_WSGI_MAX_REQUEST_BODY_SIZE = 1024 * 1024 * 1024
 ACTIVITY_API_MAX_LIMIT = _read_int_env(
     'AEROFOIL_ACTIVITY_API_MAX_LIMIT',
     _read_int_env('OWNFOIL_ACTIVITY_API_MAX_LIMIT', 10000, minimum=100, maximum=200000),
@@ -6138,6 +6141,150 @@ def upload_library_files():
         'errors': errors,
         'upload_id': upload_id,
     }), (200 if success else 400)
+
+
+# --- Chunked library uploads ------------------------------------------------
+# Large game files are sent in pieces so the WSGI request body limit can stay low.
+LIBRARY_UPLOAD_CHUNK_MAX = 64 * 1024 * 1024
+LIBRARY_UPLOAD_ALLOWED_EXTS = ('nsp', 'nsz', 'xci', 'xcz')
+_CHUNK_UPLOAD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
+_CHUNK_UPLOAD_STALE_S = 24 * 3600
+_chunk_uploads_lock = threading.Lock()
+_chunk_uploads = {}
+
+
+def _chunk_upload_dir(upload_id):
+    return os.path.join(DATA_DIR, 'tmp', 'library-chunks', upload_id)
+
+
+def _prune_chunk_uploads_unlocked(now=None):
+    now = float(now if now is not None else time.time())
+    for upload_id, state in list(_chunk_uploads.items()):
+        if now - float(state.get('updated_at') or 0) > _CHUNK_UPLOAD_STALE_S:
+            _chunk_uploads.pop(upload_id, None)
+            shutil.rmtree(_chunk_upload_dir(upload_id), ignore_errors=True)
+
+
+def _resolve_upload_library_path(library_id):
+    library_path = get_library_path(library_id) if library_id else None
+    if not library_path:
+        library_paths = get_libraries_path()
+        library_path = library_paths[0] if library_paths else None
+    return library_path
+
+
+def _form_int(name, minimum=0, maximum=None):
+    try:
+        value = int(str(request.form.get(name, '')).strip())
+    except (TypeError, ValueError):
+        return None
+    if value < minimum or (maximum is not None and value > maximum):
+        return None
+    return value
+
+
+@app.post('/api/upload/library/chunk')
+@access_required('admin')
+def upload_library_chunk():
+    upload_id = str(request.form.get('upload_id') or '').strip()
+    if not _CHUNK_UPLOAD_ID_RE.fullmatch(upload_id):
+        return api_error('Invalid upload id.', 400)
+    file_index = _form_int('file_index', 0, 9999)
+    offset = _form_int('offset', 0)
+    total_size = _form_int('total_size', 1)
+    if file_index is None or offset is None or total_size is None:
+        return api_error('Invalid chunk position.', 400)
+    filename = secure_filename(request.form.get('filename') or '')
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    if not filename:
+        return api_error('A file has an invalid or empty filename.', 400)
+    if ext not in LIBRARY_UPLOAD_ALLOWED_EXTS:
+        return api_error(f"{filename}: unsupported extension '{ext or 'none'}'.", 400)
+    is_valid_size, size_error = validate_library_file_size(total_size)
+    if not is_valid_size:
+        return api_error(f'{filename}: {size_error}', 400)
+    chunk = request.files.get('chunk')
+    if chunk is None:
+        return api_error('Missing chunk data.', 400)
+
+    with _chunk_uploads_lock:
+        _prune_chunk_uploads_unlocked()
+        state = _chunk_uploads.get(upload_id)
+        if state is None:
+            library_path = _resolve_upload_library_path(request.form.get('library_id'))
+            if not library_path:
+                return api_error('No library path configured.', 400)
+            state = {'library_path': library_path, 'saved_paths': [], 'files': {}, 'updated_at': time.time()}
+            _chunk_uploads[upload_id] = state
+        state['updated_at'] = time.time()
+        file_state = state['files'].setdefault(file_index, {'filename': filename, 'total_size': total_size, 'done': False})
+        if file_state['filename'] != filename or file_state['total_size'] != total_size:
+            return api_error('Chunk does not match the file being uploaded.', 409)
+        if file_state['done']:
+            return jsonify({'success': True, 'received': total_size, 'complete': True})
+        library_path = state['library_path']
+
+        part_dir = _chunk_upload_dir(upload_id)
+        os.makedirs(part_dir, exist_ok=True)
+        part_path = os.path.join(part_dir, f'{file_index}.part')
+        current_size = os.path.getsize(part_path) if os.path.exists(part_path) else 0
+        if offset != current_size:
+            return jsonify({'success': False, 'message': 'Unexpected chunk offset.', 'expected_offset': current_size}), 409
+
+        remaining = total_size - current_size
+        written = 0
+        with open(part_path, 'ab') as handle:
+            while True:
+                block = chunk.stream.read(1024 * 1024)
+                if not block:
+                    break
+                written += len(block)
+                if written > LIBRARY_UPLOAD_CHUNK_MAX or written > remaining:
+                    handle.truncate(current_size)
+                    return api_error('Chunk is larger than allowed.', 413)
+                handle.write(block)
+        received = current_size + written
+        complete = received == total_size
+        if complete:
+            try:
+                os.makedirs(library_path, exist_ok=True)
+                dest_path = _ensure_unique_path(os.path.join(library_path, filename))
+                shutil.move(part_path, dest_path)
+            except Exception as e:
+                logger.error('Failed to store uploaded file %s in %s: %s', filename, library_path, e)
+                return api_error(f'{filename}: could not be saved to the library.', 500)
+            file_state['done'] = True
+            state['saved_paths'].append(dest_path)
+            _set_upload_job_stage(upload_id, 'saving', f'Saved {filename}.',
+                                  extra={'uploaded': len(state['saved_paths'])})
+    return jsonify({'success': True, 'received': received, 'complete': complete})
+
+
+@app.post('/api/upload/library/finish')
+@access_required('admin')
+def upload_library_finish():
+    data = request.get_json(silent=True) or {}
+    upload_id = str(data.get('upload_id') or '').strip()
+    if not _CHUNK_UPLOAD_ID_RE.fullmatch(upload_id):
+        return api_error('Invalid upload id.', 400)
+    with _chunk_uploads_lock:
+        state = _chunk_uploads.pop(upload_id, None)
+    shutil.rmtree(_chunk_upload_dir(upload_id), ignore_errors=True)
+    saved_paths = list((state or {}).get('saved_paths') or [])
+    uploaded = len(saved_paths)
+    if uploaded:
+        _set_upload_job_stage(upload_id, 'scanning', 'Scanning library for uploaded files...', extra={'uploaded': uploaded})
+        scan_library_path(state['library_path'])
+        _set_upload_job_stage(upload_id, 'queueing', 'Queueing uploaded files for organization...', extra={'uploaded': uploaded})
+        enqueue_organize_paths(saved_paths)
+        _set_upload_job_stage(upload_id, 'refreshing', 'Refreshing library metadata...', extra={'uploaded': uploaded})
+        post_library_change()
+        message = f'Uploaded {uploaded} file(s).'
+        _set_upload_job_stage(upload_id, 'completed', message, status='success', extra={'uploaded': uploaded})
+    else:
+        message = 'No files were uploaded.'
+        _set_upload_job_stage(upload_id, 'failed', message, status='failed', extra={'uploaded': 0})
+    return jsonify({'success': uploaded > 0, 'message': message, 'uploaded': uploaded, 'upload_id': upload_id}), (200 if uploaded else 400)
 
 
 @app.get('/api/upload/library/status/<upload_id>')

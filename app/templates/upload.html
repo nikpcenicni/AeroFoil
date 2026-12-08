@@ -182,8 +182,56 @@
         updateUploadActions();
     }
 
-    function uploadFiles() {
-        const files = $('#uploadFilesInput').prop('files') || [];
+    const UPLOAD_CHUNK_SIZE = 32 * 1024 * 1024;
+
+    function setUploadProgress(percent, text) {
+        const value = Math.max(0, Math.min(100, Math.round(percent)));
+        $('#uploadProgressBar').css('width', `${value}%`).text(`${value}%`);
+        $('#uploadStatus').text(text);
+    }
+
+    async function postUploadChunk(formData) {
+        const response = await fetch('/api/upload/library/chunk', { method: 'POST', body: formData });
+        let payload = {};
+        try {
+            payload = await response.json();
+        } catch (error) {
+            payload = {};
+        }
+        return { status: response.status, ok: response.ok, payload: payload };
+    }
+
+    async function uploadOneFile(file, fileIndex, uploadId, libraryId, onProgress) {
+        let offset = 0;
+        let retries = 0;
+        while (offset < file.size) {
+            const blob = file.slice(offset, offset + UPLOAD_CHUNK_SIZE);
+            const formData = new FormData();
+            formData.append('upload_id', uploadId);
+            formData.append('library_id', libraryId || '');
+            formData.append('file_index', String(fileIndex));
+            formData.append('filename', file.name);
+            formData.append('total_size', String(file.size));
+            formData.append('offset', String(offset));
+            formData.append('chunk', blob, file.name);
+            const result = await postUploadChunk(formData);
+            if (result.status === 409 && typeof result.payload.expected_offset === 'number' && retries < 3) {
+                offset = result.payload.expected_offset;
+                retries += 1;
+                continue;
+            }
+            if (!result.ok || !result.payload || result.payload.success !== true) {
+                throw new Error((result.payload && result.payload.message) || `Upload failed (HTTP ${result.status}).`);
+            }
+            retries = 0;
+            const received = Number(result.payload.received || 0);
+            onProgress(received - offset);
+            offset = received;
+        }
+    }
+
+    async function uploadFiles() {
+        const files = Array.from($('#uploadFilesInput').prop('files') || []);
         if (!files.length) {
             $('#uploadStatus').text('Select at least one file.');
             return;
@@ -191,74 +239,55 @@
         const libraryId = $('#uploadLibrarySelect').val();
         const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
         activeUploadId = uploadId;
-        const formData = new FormData();
-        formData.append('library_id', libraryId);
-        formData.append('upload_id', uploadId);
-        for (const file of files) {
-            formData.append('files', file);
-        }
+        const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+        let sentBytes = 0;
+        const errors = [];
 
         $('#uploadSubmitBtn').prop('disabled', true);
-        $('#uploadStatus').text('Uploading... 0%');
         $('#uploadProgressWrap').removeClass('d-none');
-        $('#uploadProgressBar').css('width', '0%').text('0%');
+        setUploadProgress(0, 'Uploading... 0%');
 
-        $.ajax({
-            url: "/api/upload/library",
-            type: 'POST',
-            data: formData,
-            cache: false,
-            contentType: false,
-            processData: false,
-            xhr: function () {
-                const xhr = new window.XMLHttpRequest();
-                xhr.upload.addEventListener('progress', function (evt) {
-                    if (evt.lengthComputable) {
-                        const percent = Math.round((evt.loaded / evt.total) * 100);
-                        $('#uploadStatus').text(`Uploading... ${percent}%`);
-                        $('#uploadProgressBar').css('width', `${percent}%`).text(`${percent}%`);
-                        if (percent >= 100) {
-                            $('#uploadStatus').text('Upload complete. Processing on server...');
-                            startUploadStatusPolling(uploadId);
-                        }
-                    }
-                }, false);
-                xhr.upload.addEventListener('load', function () {
-                    $('#uploadStatus').text('Upload complete. Processing on server...');
-                    startUploadStatusPolling(uploadId);
-                }, false);
-                return xhr;
-            },
-            success: function (result) {
-                stopUploadStatusPolling();
-                if (result && result['success']) {
-                    const uploaded = result['uploaded'] || 0;
-                    const skipped = result['skipped'] || 0;
-                    $('#uploadStatus').text(`Uploaded ${uploaded} files. Skipped ${skipped}.`);
-                    $('#uploadFilesInput').val('');
-                    renderUploadList([]);
-                    updateUploadActions();
-                } else {
-                    const errorText = result?.message || (result?.errors || []).join(' ') || 'Upload failed.';
-                    $('#uploadStatus').text(errorText);
-                }
-            },
-            error: function (xhr) {
-                stopUploadStatusPolling();
-                const responseJson = xhr?.responseJSON;
-                const responseText = typeof xhr?.responseText === 'string' ? xhr.responseText : '';
-                const firstLine = responseText ? responseText.split('\n')[0].trim() : '';
-                const message = responseJson?.message
-                    || (responseJson?.errors || []).join(' ')
-                    || firstLine
-                    || `Upload failed (HTTP ${xhr?.status || 'unknown'}).`;
-                $('#uploadStatus').text(message);
-            },
-            complete: function () {
-                stopUploadStatusPolling();
-                updateUploadActions();
+        for (let index = 0; index < files.length; index += 1) {
+            const file = files[index];
+            const sentBefore = sentBytes;
+            try {
+                await uploadOneFile(file, index, uploadId, libraryId, (bytes) => {
+                    sentBytes += bytes;
+                    const percent = (sentBytes / totalBytes) * 100;
+                    setUploadProgress(percent, `Uploading ${file.name}... ${Math.round(percent)}%`);
+                });
+            } catch (error) {
+                errors.push(`${file.name}: ${error.message}`);
+                sentBytes = sentBefore + file.size;
             }
-        });
+        }
+
+        setUploadProgress(100, 'Upload complete. Processing on server...');
+        startUploadStatusPolling(uploadId);
+        try {
+            const response = await fetch('/api/upload/library/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ upload_id: uploadId }),
+            });
+            const result = await response.json();
+            const uploaded = Number(result.uploaded || 0);
+            const skipped = files.length - uploaded;
+            let message = `Uploaded ${uploaded} files. Skipped ${skipped}.`;
+            if (errors.length) {
+                message += ' ' + errors.join(' ');
+            }
+            $('#uploadStatus').text(message);
+            if (uploaded) {
+                $('#uploadFilesInput').val('');
+                renderUploadList([]);
+            }
+        } catch (error) {
+            $('#uploadStatus').text(errors.length ? errors.join(' ') : 'Upload failed.');
+        } finally {
+            stopUploadStatusPolling();
+            updateUploadActions();
+        }
     }
 
     $(document).ready(function () {
