@@ -70,6 +70,8 @@ DEFAULT_SETTINGS = {
         "auth_blocked_country_codes": [],
         # Optional ISO country whitelist. When set, only these countries are allowed.
         "auth_allowed_country_codes": [],
+        # Maximum app password lifetime in days. 0 = no limit.
+        "app_password_max_days": 0,
     },
     "library": {
         "paths": ["/games"],

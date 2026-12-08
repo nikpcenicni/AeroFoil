@@ -518,6 +518,12 @@ def _normalize_security_settings(raw_security):
     merged['auth_allowed_country_codes'] = _normalize_country_codes(
         merged.get('auth_allowed_country_codes')
     )
+    merged['app_password_max_days'] = _coerce_int(
+        merged.get('app_password_max_days'),
+        default=defaults.get('app_password_max_days', 0),
+        minimum=0,
+        maximum=3650,
+    )
     return merged
 
 

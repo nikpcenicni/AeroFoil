@@ -799,6 +799,17 @@
                                 </div>
                             </div>
 
+                            <div class="border rounded p-3 mb-3">
+                                <div class="fw-semibold mb-2">App passwords</div>
+                                <div class="row g-3 align-items-end">
+                                    <div class="col-md-4">
+                                        <label for="appPasswordMaxDaysInput" class="form-label">Maximum lifetime (days)</label>
+                                        <input type="number" class="form-control" id="appPasswordMaxDaysInput" data-oidc-field="app_password_max_days" min="0" max="3650" step="1">
+                                    </div>
+                                    <div class="col-md-8 form-text">0 means no limit. When set, new app passwords must expire within this many days and existing ones stop working once they are older. Applies with or without single sign-on.</div>
+                                </div>
+                            </div>
+
                             <button type="button" id="submitOidcSettingsBtn" class="btn btn-primary" onclick="submitOidcSettings()">Save authentication</button>
                             <div id="oidcSettingsStatus" class="form-text" role="status" aria-live="polite"></div>
                         </div>

@@ -101,8 +101,30 @@ def normalize_scopes(raw_scopes):
     return out
 
 
-def is_expired(credential, now=None):
-    expires_at = getattr(credential, 'expires_at', None)
+def policy_max_days():
+    """Admin-configured maximum lifetime in days (0 = no limit)."""
+    try:
+        from app.settings import load_settings
+        value = int(((load_settings() or {}).get('security') or {}).get('app_password_max_days') or 0)
+    except Exception:
+        return 0
+    return max(0, value)
+
+
+def effective_expires_at(credential, max_days=None):
+    """The earlier of the credential's own expiry and the lifetime policy."""
+    max_days = policy_max_days() if max_days is None else max_days
+    candidates = []
+    if getattr(credential, 'expires_at', None) is not None:
+        candidates.append(credential.expires_at)
+    created_at = getattr(credential, 'created_at', None)
+    if max_days and created_at is not None:
+        candidates.append(created_at + datetime.timedelta(days=max_days))
+    return min(candidates) if candidates else None
+
+
+def is_expired(credential, now=None, max_days=None):
+    expires_at = effective_expires_at(credential, max_days=max_days)
     if expires_at is None:
         return False
     return expires_at <= (now or utc_now())
@@ -123,8 +145,9 @@ def _to_ts(value):
         return None
 
 
-def serialize(credential, now=None):
-    if is_active(credential, now=now):
+def serialize(credential, now=None, max_days=None):
+    max_days = policy_max_days() if max_days is None else max_days
+    if credential.revoked_at is None and not is_expired(credential, now=now, max_days=max_days):
         status = 'active'
     elif getattr(credential, 'revoked_at', None) is not None:
         status = 'revoked'
@@ -140,7 +163,7 @@ def serialize(credential, now=None):
         'created_at': _to_ts(credential.created_at),
         'last_used_at': _to_ts(credential.last_used_at),
         'last_used_ip': credential.last_used_ip or '',
-        'expires_at': _to_ts(credential.expires_at),
+        'expires_at': _to_ts(effective_expires_at(credential, max_days=max_days)),
         'revoked_at': _to_ts(credential.revoked_at),
     }
 
@@ -166,15 +189,19 @@ def validate_create_request(user, label, scopes, expires_in_days):
             errors.append(f'You do not have access to the "{scope}" scope.')
 
     expires_at = None
+    max_days = policy_max_days()
+    limit = max_days or MAX_EXPIRY_DAYS
     if expires_in_days not in (None, '', 0, '0'):
         try:
             days = int(expires_in_days)
         except (TypeError, ValueError):
             days = -1
-        if days < 1 or days > MAX_EXPIRY_DAYS:
-            errors.append(f'Expiry must be between 1 and {MAX_EXPIRY_DAYS} days.')
+        if days < 1 or days > limit:
+            errors.append(f'Expiry must be between 1 and {limit} days.')
         else:
             expires_at = utc_now() + datetime.timedelta(days=days)
+    elif max_days:
+        errors.append(f'App passwords must expire within {max_days} days.')
 
     return clean_label, clean_scopes, expires_at, errors
 
@@ -232,9 +259,10 @@ def list_for_user(user_id):
 
 def count_active_by_user():
     now = utc_now()
+    max_days = policy_max_days()
     counts = {}
     for row in AppPasswords.query.filter(AppPasswords.revoked_at.is_(None)).all():
-        if is_expired(row, now=now):
+        if is_expired(row, now=now, max_days=max_days):
             continue
         counts[row.user_id] = counts.get(row.user_id, 0) + 1
     return counts

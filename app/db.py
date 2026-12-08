@@ -195,6 +195,7 @@ class User(UserMixin, db.Model):
     auth_source = db.Column(db.String(16), nullable=False, default='local', server_default='local')
     oidc_issuer = db.Column(db.String(512))
     oidc_subject = db.Column(db.String(255))
+    last_sso_login_at = db.Column(db.DateTime)
 
     __table_args__ = (
         db.UniqueConstraint('oidc_issuer', 'oidc_subject', name='uq_user_oidc_identity'),

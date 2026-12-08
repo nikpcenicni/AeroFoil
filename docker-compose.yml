@@ -23,6 +23,12 @@ services:
       # to create/update a regular user at startup
       # - USER_GUEST_NAME=guest
       # - USER_GUEST_PASSWORD=oerze!@8981
+      # Optional single sign-on (OpenID Connect) for the web UI
+      # - AEROFOIL_OIDC_ENABLED=true
+      # - AEROFOIL_OIDC_ISSUER=https://auth.example.com/application/o/aerofoil
+      # - AEROFOIL_OIDC_CLIENT_ID=aerofoil
+      # - AEROFOIL_OIDC_CLIENT_SECRET=change-me
+      # - AEROFOIL_OIDC_DISPLAY_NAME=Example SSO
     volumes:
       - /your/game/directory:/games
       - ./config:/app/config
