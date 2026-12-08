@@ -117,6 +117,8 @@ Images are published to `ghcr.io/nikpcenicni/aerofoil` for `linux/amd64` and `li
 - `dev`: the `dev` and `dev2` branches
 - `sha-<commit>`: a specific build
 
+Every image is signed with cosign, and each [GitHub release](https://github.com/nikpcenicni/AeroFoil/releases) lists its digest so you can pin `ghcr.io/nikpcenicni/aerofoil:<version>@sha256:…`. See [Pinning and verifying images](docs/image-verification.md) for Kyverno and Harbor setups.
+
 ### Kubernetes (Helm)
 
 A Helm chart lives in [`chart/`](chart/README.md):

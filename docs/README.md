@@ -5,6 +5,7 @@ The main [README](../README.md) covers installation and day-to-day features. The
 ## Deployment
 
 - [Exposing AeroFoil to the internet](internet-exposure.md): reverse proxy, HTTPS, trusted proxies and other settings to check first
+- [Pinning and verifying images](image-verification.md): release tags, digests, cosign signatures, Kyverno and Harbor
 
 ## Authentication
 

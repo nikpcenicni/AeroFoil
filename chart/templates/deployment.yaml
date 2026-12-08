@@ -56,7 +56,7 @@ spec:
       {{- end }}
       containers:
         - name: aerofoil
-          image: "{{ .Values.image.repository }}:{{ include "aerofoil.imageTag" . }}"
+          image: "{{ .Values.image.repository }}:{{ include "aerofoil.imageTag" . }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with .Values.securityContext }}
           securityContext:
