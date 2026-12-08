@@ -6,6 +6,7 @@ from app.db import *
 from flask_login import LoginManager
 from app.settings import load_settings, set_security_settings
 from app.utils import lookup_geoip
+from app import app_passwords
 import hashlib
 
 import logging
@@ -625,10 +626,80 @@ def roles_required(roles: list, require_all=False):
 
     return _roles_required
 
-def basic_auth(request):
-    success = True
-    error = ''
-    is_admin = False
+def _auth_result(ok=False, user=None, credential=None, error='', status=401, reason=''):
+    return {
+        'ok': bool(ok),
+        'user': user,
+        'credential': credential,
+        'error': error,
+        'status': int(status),
+        'reason': reason,
+        'is_admin': bool(ok and user is not None and user.has_admin_access()),
+    }
+
+
+def authenticate_basic_credentials(username, password, required_scope='shop'):
+    """Check HTTP Basic credentials against app passwords, then local passwords.
+
+    Pure credential check: no IP lockout or event logging (see authenticate_basic_request).
+    `required_scope` only restricts app passwords; account flags are checked by callers
+    that need more than shop access.
+    """
+    username = str(username or '')
+    password = str(password or '')
+
+    credential = app_passwords.find_by_login_name(username)
+    if credential is not None:
+        owner = credential.user
+        if not app_passwords.verify_secret(credential, password):
+            return _auth_result(credential=credential, user=owner, status=401, reason='bad_password',
+                                error=f'Incorrect password for user "{username}".')
+        if credential.revoked_at is not None:
+            return _auth_result(credential=credential, user=owner, status=401, reason='revoked',
+                                error='This app password has been revoked.')
+        if app_passwords.is_expired(credential):
+            return _auth_result(credential=credential, user=owner, status=401, reason='expired',
+                                error='This app password has expired.')
+        if owner is None:
+            return _auth_result(credential=credential, status=401, reason='unknown_user',
+                                error=f'Unknown user "{username}".')
+        user = owner
+    else:
+        user = User.query.filter_by(user=username).first()
+        if user is None:
+            # Constant-ish time for unknown names; the result is ignored.
+            app_passwords.verify_secret(None, password)
+            return _auth_result(status=401, reason='unknown_user', error=f'Unknown user "{username}".')
+        if str(getattr(user, 'auth_source', 'local') or 'local') != 'local':
+            return _auth_result(user=user, status=401, reason='local_disabled',
+                                error='This account signs in with single sign-on. Use an app password.')
+        if not check_password_hash(user.password, password):
+            return _auth_result(user=user, status=401, reason='bad_password',
+                                error=f'Incorrect password for user "{username}".')
+
+    if getattr(user, 'frozen', False):
+        message = (getattr(user, 'frozen_message', None) or '').strip()
+        return _auth_result(user=user, credential=credential, status=403, reason='frozen',
+                            error=message if message else 'Account is frozen.')
+
+    if not user.has_shop_access():
+        return _auth_result(user=user, credential=credential, status=403, reason='no_access',
+                            error=f'User "{user.user}" does not have access to the shop.')
+
+    if credential is not None and required_scope and required_scope not in credential.scope_list():
+        return _auth_result(user=user, credential=credential, status=403, reason='scope',
+                            error=f'This app password is not allowed to use {required_scope}.')
+
+    return _auth_result(ok=True, user=user, credential=credential, status=200, reason='ok')
+
+
+# Failures that indicate a guessed or wrong secret and therefore count toward IP lockout.
+# Revoked/expired credentials had the right secret, so a stale device does not lock out its network.
+_LOCKOUT_COUNTED_REASONS = ('unknown_user', 'bad_password', 'local_disabled')
+
+
+def authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth'):
+    """Authenticate a request's Basic credentials with IP lockout and auth event logging."""
     settings = {}
     try:
         settings = load_settings()
@@ -639,60 +710,52 @@ def basic_auth(request):
 
     blocked, block_reason, remaining_s = _is_ip_blocked(client_ip, auth_config)
     if blocked:
-        success = False
         if block_reason == 'permanent':
-            error = 'Access blocked for this client IP.'
-            _log_login_event('shop_auth_blocked_permanent_ip', username=None, ok=False, status_code=403, window_s=30)
-        else:
-            error = f'Too many failed attempts from this client IP. Try again in {int(remaining_s)}s.'
-            _log_login_event('shop_auth_blocked_temporary_ip', username=None, ok=False, status_code=429, window_s=15)
-        return success, error, is_admin
+            _log_login_event(f'{event_prefix}_blocked_permanent_ip', username=None, ok=False, status_code=403, window_s=30)
+            return _auth_result(status=403, reason='blocked', error='Access blocked for this client IP.')
+        _log_login_event(f'{event_prefix}_blocked_temporary_ip', username=None, ok=False, status_code=429, window_s=15)
+        return _auth_result(status=429, reason='blocked',
+                            error=f'Too many failed attempts from this client IP. Try again in {int(remaining_s)}s.')
 
     auth = request.authorization
     if auth is None:
-        success = False
-        error = 'Shop requires authentication.'
-        _log_login_event('shop_auth_missing', username=None, ok=False, status_code=401, window_s=30)
-        return success, error, is_admin
+        _log_login_event(f'{event_prefix}_missing', username=None, ok=False, status_code=401, window_s=30)
+        return _auth_result(status=401, reason='missing', error='Shop requires authentication.')
 
     username = auth.username
     password = auth.password
-    user = User.query.filter_by(user=username).first()
-    if user is None:
-        success = False
-        error = f'Unknown user "{username}".'
-        _log_login_event('shop_auth_failed_unknown_user', username=username, ok=False, status_code=401, window_s=30)
-        if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
-            if lockout_triggered:
-                _log_login_event('shop_auth_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
-    
-    elif not check_password_hash(user.password, password):
-        success = False
-        error = f'Incorrect password for user "{username}".'
-        _log_login_event('shop_auth_failed_bad_password', username=username, ok=False, status_code=401, window_s=30)
-        if _should_count_failure(client_ip, username=username, password=password):
-            lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
-            if lockout_triggered:
-                _log_login_event('shop_auth_lockout_activated', username=username, ok=False, status_code=429, window_s=10)
+    result = authenticate_basic_credentials(username, password, required_scope=required_scope)
+    credential = result['credential']
+    owner = result['user']
+    log_name = owner.user if owner is not None else username
+    suffix = '_app_password' if credential is not None else ''
 
-    elif getattr(user, 'frozen', False):
-        success = False
-        message = (getattr(user, 'frozen_message', None) or '').strip()
-        error = message if message else 'Account is frozen.'
-        _log_login_event('shop_auth_denied_frozen', username=username, ok=False, status_code=403, window_s=60)
-
-    elif not user.has_shop_access():
-        success = False
-        error = f'User "{username}" does not have access to the shop.'
-        _log_login_event('shop_auth_denied_no_access', username=username, ok=False, status_code=403, window_s=60)
-
-    else:
-        is_admin = user.has_admin_access()
+    if result['ok']:
         _clear_auth_failures(client_ip)
+        if credential is not None:
+            app_passwords.record_use(credential, remote_addr=client_ip)
         # Basic auth may be sent on every request; dedupe to avoid log spam.
-        _log_login_event('shop_auth_success', username=username, ok=True, status_code=200, window_s=60)
-    return success, error, is_admin
+        _log_login_event(f'{event_prefix}_success{suffix}', username=log_name, ok=True, status_code=200, window_s=60)
+        return result
+
+    reason = result['reason']
+    if reason in ('frozen', 'no_access', 'scope'):
+        kind = f'{event_prefix}_denied_{reason}{suffix}'
+        _log_login_event(kind, username=log_name, ok=False, status_code=result['status'], window_s=60)
+        return result
+
+    _log_login_event(f'{event_prefix}_failed_{reason}{suffix}', username=log_name, ok=False,
+                     status_code=result['status'], window_s=30)
+    if reason in _LOCKOUT_COUNTED_REASONS and _should_count_failure(client_ip, username=username, password=password):
+        lockout_triggered, _ = _record_auth_failure(client_ip, auth_config)
+        if lockout_triggered:
+            _log_login_event(f'{event_prefix}_lockout_activated', username=log_name, ok=False, status_code=429, window_s=10)
+    return result
+
+
+def basic_auth(request):
+    result = authenticate_basic_request(request, required_scope='shop', event_prefix='shop_auth')
+    return result['ok'], ('' if result['ok'] else result['error']), result['is_admin']
 
 auth_blueprint = Blueprint('auth', __name__)
 
@@ -733,6 +796,9 @@ def create_or_update_user(username, password, admin_access=False, shop_access=Fa
             user.frozen_message = None
         user.password = generate_password_hash(password, method='scrypt')
     else:
+        if app_passwords.is_app_password_login_name(username):
+            logger.error(f'Error creating user {username}, name is used by an app password')
+            return
         logger.info(f'Creating new user {username}')
         new_user = User(user=username, password=generate_password_hash(password, method='scrypt'), admin_access=admin_access, shop_access=shop_access, backup_access=backup_access, cheat_access=cheat_access, max_rating=max_rating)
         db.session.add(new_user)
@@ -878,8 +944,13 @@ def get_users():
             User.last_login_ip,
             User.last_login_country,
             User.last_login_country_code,
+            User.auth_source,
         ).all()
     ]
+    try:
+        app_password_counts = app_passwords.count_active_by_user()
+    except Exception:
+        app_password_counts = {}
     for item in all_users:
         ts = item.get('last_login_at')
         if ts:
@@ -889,6 +960,8 @@ def get_users():
                 item['last_login_at'] = None
         item['last_login_country'] = item.get('last_login_country') or ''
         item['last_login_country_code'] = item.get('last_login_country_code') or ''
+        item['auth_source'] = item.get('auth_source') or 'local'
+        item['app_password_count'] = int(app_password_counts.get(item.get('id'), 0))
     return jsonify(all_users)
 
 
@@ -1088,7 +1161,7 @@ def update_user():
 
     if user and username != user.user:
         existing_user = User.query.filter_by(user=username).first()
-        if existing_user:
+        if existing_user or app_passwords.is_app_password_login_name(username):
             errors.append('Username already exists.')
 
     if user and user.admin_access and admin_access is False:
@@ -1190,7 +1263,11 @@ def signup_post():
         cheat_access = data.get('cheat_access', True)
 
     user = User.query.filter_by(user=username).first() # if this returns a user, then the user already exists in database
-    
+
+    if user is None and app_passwords.is_app_password_login_name(username):
+        logger.error(f'Error creating user {username}, name is used by an app password')
+        return jsonify({'success': False, 'status_code': 400, 'errors': ['Username already exists.']})
+
     if user: # if a user is found, we want to redirect back to signup page so user can try again
         logger.error(f'Error creating user {username}, user already exists')
         # Todo redirect to incoming page or return success: false
@@ -1225,6 +1302,78 @@ def signup_post():
         resp['location'] = '/settings'
     
     return jsonify(resp)
+
+
+def _resolve_app_password_target_user(raw_user_id):
+    """Return (user, error_response). Non-admins may only act on their own account."""
+    requester_id = int(getattr(current_user, 'id', 0) or 0)
+    if raw_user_id in (None, ''):
+        target_id = requester_id
+    else:
+        try:
+            target_id = int(raw_user_id)
+        except (TypeError, ValueError):
+            return None, (jsonify({'success': False, 'errors': ['Invalid user id.']}), 400)
+    if target_id != requester_id and not bool(getattr(current_user, 'is_admin', False)):
+        return None, (jsonify({'success': False, 'errors': ['Forbidden.']}), 403)
+    user = User.query.filter_by(id=target_id).first()
+    if user is None:
+        return None, (jsonify({'success': False, 'errors': ['User not found.']}), 404)
+    return user, None
+
+
+@auth_blueprint.route('/api/user/app-passwords', methods=['GET'])
+@login_required
+def list_app_passwords():
+    user, error_response = _resolve_app_password_target_user(request.args.get('user_id'))
+    if error_response:
+        return error_response
+    rows = app_passwords.list_for_user(user.id)
+    return jsonify({
+        'success': True,
+        'user_id': user.id,
+        'allowed_scopes': app_passwords.allowed_scopes_for_user(user),
+        'app_passwords': [app_passwords.serialize(row) for row in rows],
+    })
+
+
+@auth_blueprint.route('/api/user/app-passwords', methods=['POST'])
+@login_required
+def create_app_password_api():
+    data = request.get_json(silent=True) or {}
+    # App passwords are always created for the signed-in account.
+    user = User.query.filter_by(id=getattr(current_user, 'id', None)).first()
+    label, scopes, expires_at, errors = app_passwords.validate_create_request(
+        user,
+        data.get('label'),
+        data.get('scopes'),
+        data.get('expires_in_days'),
+    )
+    if errors:
+        return jsonify({'success': False, 'errors': errors}), 400
+    try:
+        row, secret = app_passwords.create_app_password(user, label, scopes, expires_at=expires_at)
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f'Failed to create app password for user {getattr(user, "id", None)}: {e}')
+        return jsonify({'success': False, 'errors': ['Could not create app password.']}), 500
+    _log_login_event('app_password_created', username=user.user, ok=True, status_code=200, window_s=0)
+    payload = app_passwords.serialize(row)
+    payload['secret'] = secret
+    return jsonify({'success': True, 'app_password': payload})
+
+
+@auth_blueprint.route('/api/user/app-passwords/<int:credential_id>', methods=['DELETE'])
+@login_required
+def revoke_app_password_api(credential_id):
+    row = AppPasswords.query.filter_by(id=credential_id).first()
+    is_admin = bool(getattr(current_user, 'is_admin', False))
+    if row is None or (row.user_id != int(getattr(current_user, 'id', 0) or 0) and not is_admin):
+        return jsonify({'success': False, 'errors': ['App password not found.']}), 404
+    app_passwords.revoke_app_password(row)
+    owner_name = row.user.user if row.user is not None else None
+    _log_login_event('app_password_revoked', username=owner_name, ok=True, status_code=200, window_s=0)
+    return jsonify({'success': True, 'app_password': app_passwords.serialize(row)})
 
 
 @auth_blueprint.route('/logout')

@@ -9,7 +9,6 @@ if PROJECT_DIR not in sys.path:
 from flask import Flask, render_template, request, redirect, url_for, jsonify, send_from_directory, Response, has_app_context, has_request_context, g
 from flask_login import LoginManager, current_user
 from werkzeug.utils import secure_filename
-from werkzeug.security import check_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
 from sqlalchemy import func, and_, or_, case, literal
 from sqlalchemy import inspect
@@ -544,7 +543,7 @@ def _resolve_motd_username():
     try:
         auth = request.authorization
         if auth and auth.username:
-            return str(auth.username).strip()
+            return str(app_passwords.owner_username_for_login(auth.username) or '').strip()
     except Exception:
         pass
     return ''
@@ -1858,9 +1857,15 @@ def _resolve_save_sync_user():
         if not auth or not auth.username or not auth.password:
             return None, 'Save sync requires username/password authentication.', 401
 
-        user = User.query.filter_by(user=auth.username).first()
-        if user is None or not check_password_hash(user.password, auth.password):
-            return None, 'Invalid save sync credentials.', 401
+        result = authenticate_basic_request(request, required_scope='backup', event_prefix='save_sync_auth')
+        if not result['ok']:
+            if result['reason'] in ('unknown_user', 'bad_password', 'local_disabled'):
+                return None, 'Invalid save sync credentials.', 401
+            if result['reason'] == 'scope':
+                return None, 'This app password does not include save sync access.', 403
+            if result['reason'] not in ('frozen', 'no_access'):
+                return None, result['error'], result['status']
+        user = result['user']
 
     if bool(getattr(user, 'frozen', False)):
         message = (getattr(user, 'frozen_message', None) or '').strip() or 'Account is frozen.'
@@ -2683,7 +2688,8 @@ def _get_request_user():
         return None
     auth = request.authorization
     if auth and auth.username:
-        return auth.username
+        # App-password login names act for their owner account.
+        return app_passwords.owner_username_for_login(auth.username)
     return None
 
 
@@ -4095,8 +4101,7 @@ def index():
         if current_user.is_authenticated:
             frozen_user = current_user
         else:
-            auth = request.authorization
-            username = auth.username if auth and auth.username else None
+            username = _get_request_user()
             frozen_user = User.query.filter_by(user=username).first() if username else None
 
         if frozen_user is not None and bool(getattr(frozen_user, 'frozen', False)):

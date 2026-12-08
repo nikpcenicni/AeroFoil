@@ -81,8 +81,7 @@ class SaveSyncAccessTests(unittest.TestCase):
     def test_resolve_save_sync_user_accepts_basic_auth_when_session_is_not_authenticated(self):
         session_user = _FakeSaveUser(authenticated=False)
         stored_user = _FakeSaveUser(username="basic-user", authenticated=False, shop_access=True, backup_access=True)
-        fake_query = type("FakeQuery", (), {"first": staticmethod(lambda: stored_user)})()
-        fake_user_model = type("FakeUserModel", (), {"query": type("FakeUserQuery", (), {"filter_by": staticmethod(lambda **kwargs: fake_query)})()})()
+        auth_result = {"ok": True, "user": stored_user, "credential": None, "error": "", "status": 200, "reason": "ok"}
 
         with flask_app.test_request_context(
             "/api/saves/delete/0100B6E012EBE000",
@@ -91,14 +90,53 @@ class SaveSyncAccessTests(unittest.TestCase):
         ):
             with (
                 patch("app.app.current_user", session_user),
-                patch("app.app.User", fake_user_model),
-                patch("app.app.check_password_hash", return_value=True),
+                patch("app.app.authenticate_basic_request", return_value=auth_result) as auth_mock,
             ):
                 user, error, status = _resolve_save_sync_user()
 
         self.assertIs(user, stored_user)
         self.assertIsNone(error)
         self.assertIsNone(status)
+        self.assertEqual(auth_mock.call_args.kwargs.get("required_scope"), "backup")
+
+    def test_resolve_save_sync_user_maps_bad_credentials_to_generic_error(self):
+        session_user = _FakeSaveUser(authenticated=False)
+        auth_result = {"ok": False, "user": None, "credential": None, "error": 'Unknown user "x".', "status": 401, "reason": "unknown_user"}
+
+        with flask_app.test_request_context(
+            "/api/saves/delete/0100B6E012EBE000",
+            method="DELETE",
+            headers={"Authorization": "Basic YmFzaWMtdXNlcjpzZWNyZXQ="},
+        ):
+            with (
+                patch("app.app.current_user", session_user),
+                patch("app.app.authenticate_basic_request", return_value=auth_result),
+            ):
+                user, error, status = _resolve_save_sync_user()
+
+        self.assertIsNone(user)
+        self.assertEqual(error, "Invalid save sync credentials.")
+        self.assertEqual(status, 401)
+
+    def test_resolve_save_sync_user_rejects_app_password_without_backup_scope(self):
+        session_user = _FakeSaveUser(authenticated=False)
+        stored_user = _FakeSaveUser(username="basic-user", authenticated=False)
+        auth_result = {"ok": False, "user": stored_user, "credential": object(), "error": "", "status": 403, "reason": "scope"}
+
+        with flask_app.test_request_context(
+            "/api/saves/delete/0100B6E012EBE000",
+            method="DELETE",
+            headers={"Authorization": "Basic YmFzaWMtdXNlcjpzZWNyZXQ="},
+        ):
+            with (
+                patch("app.app.current_user", session_user),
+                patch("app.app.authenticate_basic_request", return_value=auth_result),
+            ):
+                user, error, status = _resolve_save_sync_user()
+
+        self.assertIsNone(user)
+        self.assertEqual(status, 403)
+        self.assertIn("save sync", error)
 
     def test_delete_save_api_returns_403_for_frozen_authenticated_session(self):
         fake_user = _FakeSaveUser(frozen=True, frozen_message="Account is frozen.")

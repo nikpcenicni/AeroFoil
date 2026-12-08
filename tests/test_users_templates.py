@@ -31,7 +31,7 @@ class UsersTemplateTests(unittest.TestCase):
         parser = ModalLocationParser()
         parser.feed(template.read_text(encoding='utf-8'))
         expected = {'deleteUserModal', 'editUserModal', 'resetPasswordModal',
-                    'freezeUserModal', 'userHistoryModal'}
+                    'freezeUserModal', 'userHistoryModal', 'userAppPasswordsModal'}
         self.assertEqual(set(parser.modals), expected)
         for modal_id, parents in parser.modals.items():
             with self.subTest(modal=modal_id):

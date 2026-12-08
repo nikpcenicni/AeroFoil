@@ -321,6 +321,38 @@
     </div>
 </div>
 
+<div class="modal fade" id="userAppPasswordsModal" tabindex="-1" aria-labelledby="userAppPasswordsModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h1 class="modal-title fs-5" id="userAppPasswordsModalLabel">App passwords</h1>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="text-muted small mb-3">Per-device credentials this user created for CyberFoil or other shop clients. Revoking one blocks that device on its next request.</div>
+                <div id="userAppPasswordsStatus" class="alert alert-danger d-none" role="alert"></div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-striped align-middle users-table mb-0">
+                        <thead>
+                            <tr>
+                                <th>Label</th>
+                                <th>Login name</th>
+                                <th>Scopes</th>
+                                <th>Last used</th>
+                                <th>Status</th>
+                                <th class="text-end"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="userAppPasswordsTableBody">
+                            <tr><td colspan="6" class="text-muted">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <style>
     .users-table-card .card-body {
         padding: 1.1rem 1.1rem 1rem;
@@ -734,6 +766,9 @@
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#userHistoryModal" data-bs-title="View history" data-bs-placement="top"'
                 + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '">'
                 + '<i class="bi bi-clock-history"></i></button>'
+                + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#userAppPasswordsModal" data-bs-title="App passwords" data-bs-placement="top"'
+                + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '">'
+                + '<i class="bi bi-phone"></i>' + (Number(user['app_password_count'] || 0) > 0 ? ' <span class="small">' + Number(user['app_password_count']) + '</span>' : '') + '</button>'
                 + '<button type="button" class="btn ' + (user['frozen'] ? 'btn-warning' : 'btn-outline-warning') + ' btn-sm" data-bs-toggle="modal" data-bs-target="#freezeUserModal" data-bs-title="Freeze account" data-bs-placement="top"'
                 + ' data-bs-id="' + user['id'] + '" data-bs-user="' + _escapeHtml(user['user']) + '" data-bs-frozen="' + (user['frozen'] ? 'true' : 'false') + '" data-bs-message="' + _escapeHtml(user['frozen_message'] || '') + '">'
                 + '<i class="bi bi-snow"></i></button>'
@@ -807,6 +842,85 @@
             historyUserName = '';
             $('#userHistorySummaryText').text('Loading history...');
             $('#userHistoryTableBody').html('<tr><td colspan="6" class="text-muted">Loading history...</td></tr>');
+        });
+    }
+
+    let appPasswordsUserId = null;
+    const userAppPasswordsModal = $('#userAppPasswordsModal');
+
+    function renderUserAppPasswords(items) {
+        const $body = $('#userAppPasswordsTableBody');
+        $body.empty();
+        if (!Array.isArray(items) || !items.length) {
+            $body.append('<tr><td colspan="6" class="text-muted">No app passwords.</td></tr>');
+            return;
+        }
+        items.forEach(item => {
+            const status = String(item && item.status || '');
+            const statusBadge = status === 'active'
+                ? '<span class="badge text-bg-success">Active</span>'
+                : (status === 'revoked' ? '<span class="badge text-bg-secondary">Revoked</span>' : '<span class="badge text-bg-warning">Expired</span>');
+            const scopeLabels = { shop: 'Shop', backup: 'Save sync' };
+            const scopes = Array.isArray(item && item.scopes) ? item.scopes.map(s => _escapeHtml(scopeLabels[s] || s)).join(', ') : '';
+            const lastUsed = item && item.last_used_at
+                ? _escapeHtml(_formatTimestamp(item.last_used_at)) + (item.last_used_ip ? '<div class="text-muted small">' + _escapeHtml(item.last_used_ip) + '</div>' : '')
+                : '<span class="text-muted">Never</span>';
+            const revokeBtn = status === 'active'
+                ? '<button type="button" class="btn btn-outline-danger btn-sm" data-revoke-app-password="' + Number(item.id) + '">Revoke</button>'
+                : '';
+            $body.append(
+                '<tr>'
+                + '<td>' + _escapeHtml(item && item.label || '') + '</td>'
+                + '<td><code>' + _escapeHtml(item && item.login_name || '') + '</code></td>'
+                + '<td>' + scopes + '</td>'
+                + '<td>' + lastUsed + '</td>'
+                + '<td>' + statusBadge + '</td>'
+                + '<td class="text-end">' + revokeBtn + '</td>'
+                + '</tr>'
+            );
+        });
+    }
+
+    function loadUserAppPasswords() {
+        if (!appPasswordsUserId) {
+            return;
+        }
+        $('#userAppPasswordsStatus').addClass('d-none').text('');
+        $.getJSON('/api/user/app-passwords?user_id=' + encodeURIComponent(appPasswordsUserId), function (result) {
+            renderUserAppPasswords(result && result.app_passwords);
+        }).fail(function () {
+            $('#userAppPasswordsTableBody').html('<tr><td colspan="6" class="text-muted">Failed to load app passwords.</td></tr>');
+        });
+    }
+
+    if (userAppPasswordsModal) {
+        userAppPasswordsModal.on('show.bs.modal', event => {
+            const button = event.relatedTarget;
+            appPasswordsUserId = button.getAttribute('data-bs-id');
+            $('#userAppPasswordsModalLabel').text('App passwords for ' + (button.getAttribute('data-bs-user') || 'user'));
+            loadUserAppPasswords();
+        });
+        userAppPasswordsModal.on('hidden.bs.modal', () => {
+            appPasswordsUserId = null;
+            $('#userAppPasswordsTableBody').html('<tr><td colspan="6" class="text-muted">Loading...</td></tr>');
+            fillUserTable();
+        });
+        userAppPasswordsModal.on('click', '[data-revoke-app-password]', function () {
+            const credentialId = $(this).attr('data-revoke-app-password');
+            if (!credentialId || !window.confirm('Revoke this app password? The device will stop working immediately.')) {
+                return;
+            }
+            $.ajax({
+                url: '/api/user/app-passwords/' + encodeURIComponent(credentialId),
+                type: 'DELETE',
+                success: function () {
+                    loadUserAppPasswords();
+                },
+                error: function (xhr) {
+                    const errors = (xhr.responseJSON && Array.isArray(xhr.responseJSON.errors)) ? xhr.responseJSON.errors : [];
+                    $('#userAppPasswordsStatus').removeClass('d-none').text(errors.length ? errors.join(' ') : 'Failed to revoke app password.');
+                }
+            });
         });
     }
 
